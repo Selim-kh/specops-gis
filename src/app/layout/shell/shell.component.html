@@ -1,7 +1,7 @@
 <div class="desktop-shell" (click)="closeMenus()">
 
   <!-- ══ HIDDEN FILE INPUT ════════════════════════════════════════ -->
-  <input type="file" #fileInput (change)="onFileSelected($event)" accept=".geojson,.json" style="display:none;" />
+  <input type="file" #fileInput (change)="onFileSelected($event)" [accept]="fileAccept()" style="display:none;" />
 
   <!-- ══ BANNER NOTIFICATION ══════════════════════════════════════ -->
   @if (bannerMessage(); as msg) {
@@ -10,6 +10,16 @@
         <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
       </svg>
       <span>{{ msg }}</span>
+    </div>
+  }
+
+  <!-- ══ CRASH RECOVERY ═══════════════════════════════════════════ -->
+  @if (scenarioFile.recovery(); as rec) {
+    <div class="recovery-bar" role="alertdialog" aria-labelledby="recovery-text" (click)="$event.stopPropagation()">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#facc15" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>
+      <span id="recovery-text">Unsaved work from the last session: <b>{{ rec.name }}</b>, {{ rec.markerCount }} markers, autosaved {{ recoveryTime(rec.savedAt) }}.</span>
+      <button class="rec-btn primary" (click)="restoreRecovery()" id="recovery-restore">Restore</button>
+      <button class="rec-btn" (click)="discardRecovery()" id="recovery-discard">Discard</button>
     </div>
   }
 
@@ -23,40 +33,88 @@
       <span class="logo-name">SPECOPS GIS</span>
       <span class="logo-badge">DIRECT ACTION</span>
     </div>
+    <div
+      class="file-indicator"
+      [class.dirty]="scenarioFile.dirty()"
+      [title]="(scenarioFile.currentPath() ?? (scenarioFile.libraryName() ? 'In the scenario library' : 'Not saved yet')) + (scenarioFile.dirty() ? ' (unsaved changes)' : '')"
+    >
+      {{ scenarioFile.fileName() ?? scenarioFile.libraryName() ?? 'Untitled scenario' }}@if (scenarioFile.dirty()) {<span class="dirty-dot">●</span>}
+    </div>
     <div class="menu-divider"></div>
 
     <!-- Menus -->
     @for (menu of menus; track menu) {
+      <div class="menu-wrap">
       <div class="menu-item" [class.active]="activeMenu() === menu" (click)="toggleMenu(menu)">{{ menu }}</div>
 
       @if (activeMenu() === menu && menu === 'File') {
-        <div class="dropdown-menu" style="left:140px;">
-          <div class="menu-opt" (click)="triggerImportDialog()"><span>Import GeoJSON / Map…</span><span class="kbd">Ctrl+O</span></div>
-          <div class="menu-opt" (click)="exportMarkersGeoJSON()"><span>Export Mission Plan…</span><span class="kbd">Ctrl+E</span></div>
+        <div class="dropdown-menu">
+          <div class="menu-opt" (click)="openScenario()"><span>Open Scenario…</span><span class="kbd">Ctrl+O</span></div>
+          <div class="menu-opt" (click)="saveScenario()"><span>Save</span><span class="kbd">Ctrl+S</span></div>
+          <div class="menu-opt" (click)="saveScenarioAs()"><span>Save As…</span><span class="kbd">Ctrl+Shift+S</span></div>
+          <div class="menu-opt" (click)="openLibrary()" id="menu-library"><span>Scenario Library…</span><span class="kbd">Ctrl+L</span></div>
+          <div class="menu-sep"></div>
+          <div class="menu-opt" (click)="triggerImportDialog()"><span>Import (GeoJSON, KML, KMZ, GPX, CSV)…</span><span class="kbd">Ctrl+I</span></div>
+          <div class="menu-sep"></div>
+          <div class="menu-opt" (click)="exportMarkersGeoJSON()"><span>Export Copy as GeoJSON…</span><span class="kbd">Ctrl+E</span></div>
+          <div class="menu-opt" (click)="exportKml()"><span>Export as KML (Google Earth)…</span></div>
+          <div class="menu-opt" (click)="exportBriefing()" id="menu-export-briefing"><span>Export Mission Briefing…</span><span class="kbd">Ctrl+B</span></div>
           <div class="menu-sep"></div>
           <div class="menu-opt destructive" (click)="closeMenus()"><span>Exit Session</span><span class="kbd">Alt+F4</span></div>
         </div>
       }
 
+      @if (activeMenu() === menu && menu === 'Edit') {
+        <div class="dropdown-menu">
+          <div class="menu-opt" [class.disabled]="!history().canUndo" (click)="undo()" id="menu-undo">
+            <span>Undo{{ history().undoLabel ? ': ' + history().undoLabel : '' }}</span><span class="kbd">Ctrl+Z</span>
+          </div>
+          <div class="menu-opt" [class.disabled]="!history().canRedo" (click)="redo()" id="menu-redo">
+            <span>Redo{{ history().redoLabel ? ': ' + history().redoLabel : '' }}</span><span class="kbd">Ctrl+Y</span>
+          </div>
+          <div class="menu-sep"></div>
+          <div class="menu-opt" [class.disabled]="!selectedMarker()" (click)="duplicateSelectedMarker(); closeMenus()"><span>Duplicate Selected</span><span class="kbd">Ctrl+D</span></div>
+          <div class="menu-opt destructive" [class.disabled]="!selectedMarker()" (click)="deleteSelectedMarker(); closeMenus()"><span>Delete Selected</span><span class="kbd">Del</span></div>
+        </div>
+      }
+
       @if (activeMenu() === menu && menu === 'View') {
-        <div class="dropdown-menu" style="left:195px;">
+        <div class="dropdown-menu">
           <div class="menu-opt" (click)="switchEngine('2d')"><span>2D Tactical Map</span><span class="kbd">Ctrl+2</span></div>
           <div class="menu-opt" (click)="switchEngine('3d')"><span>3D Globe</span><span class="kbd">Ctrl+3</span></div>
           <div class="menu-sep"></div>
           <div class="menu-opt" (click)="toggleLabels()"><span>Toggle Labels</span></div>
-          <div class="menu-opt" (click)="toggleGrid()"><span>Toggle Grid</span></div>
+          <div class="menu-opt" (click)="toggleGrid()"><span>Toggle Grid</span><span class="kbd">Ctrl+Shift+G</span></div>
+          <div class="menu-opt" (click)="setDisplay({ gridStyle: 'MGRS', showGrid: true }); closeMenus()"><span>{{ displayOptions().gridStyle === 'MGRS' ? '● ' : '' }}Grid: MGRS</span></div>
+          <div class="menu-opt" (click)="setDisplay({ gridStyle: 'LATLON', showGrid: true }); closeMenus()"><span>{{ displayOptions().gridStyle === 'LATLON' ? '● ' : '' }}Grid: Latitude / Longitude</span></div>
+          <div class="menu-sep"></div>
+          @for (f of coordFormats; track f.id) {
+            <div class="menu-opt" (click)="setDisplay({ coordFormat: f.id }); closeMenus()"><span>{{ displayOptions().coordFormat === f.id ? '● ' : '' }}Coordinates: {{ f.label }}</span></div>
+          }
+          <div class="menu-opt" (click)="toggleGoTo()"><span>Go to Coordinate…</span><span class="kbd">Ctrl+G</span></div>
+          <div class="menu-sep"></div>
+          <div class="menu-opt" (click)="setSymbology('tactical')"><span>{{ displayOptions().symbology === 'tactical' ? '● ' : '' }}Symbology: Tactical Icons</span></div>
+          <div class="menu-opt" (click)="setSymbology('standard')"><span>{{ displayOptions().symbology === 'standard' ? '● ' : '' }}Symbology: MIL-STD-2525C</span></div>
         </div>
       }
 
       @if (activeMenu() === menu && menu === 'Scenario') {
-        <div class="dropdown-menu" style="left:250px;">
-          <div class="menu-opt" (click)="exportMarkersGeoJSON()"><span>Export All Markers</span></div>
-          <div class="menu-opt" (click)="triggerImportDialog()"><span>Import Markers</span></div>
+        <div class="dropdown-menu">
+          <div class="menu-opt" (click)="openPlanner('phases')" id="menu-mission-plan"><span>Mission Plan: H-hour &amp; Phases…</span><span class="kbd">Ctrl+M</span></div>
+          <div class="menu-opt" (click)="openPlanner('coas')"><span>Courses of Action…</span></div>
+          <div class="menu-sep"></div>
+          @for (coa of mission().coas; track coa.id) {
+            <div class="menu-opt" (click)="switchCoa(coa.id)"><span>{{ coa.id === mission().activeCoaId ? '● ' : '' }}{{ coa.name }}</span></div>
+          }
+          <div class="menu-opt" (click)="newCoa()"><span>New COA from current</span></div>
+          <div class="menu-sep"></div>
+          <div class="menu-opt" (click)="exportBriefing()"><span>Export Mission Briefing…</span><span class="kbd">Ctrl+B</span></div>
+          <div class="menu-opt" (click)="triggerImportDialog()"><span>Import Overlay…</span><span class="kbd">Ctrl+I</span></div>
         </div>
       }
 
       @if (activeMenu() === menu && menu === 'Tools') {
-        <div class="dropdown-menu" style="left:310px;">
+        <div class="dropdown-menu">
           @for (tool of drawingTools; track tool.id) {
             <div class="menu-opt" (click)="setTool(tool.id)">
               <span [style.color]="tool.color">{{ tool.label }}</span>
@@ -64,6 +122,7 @@
           }
         </div>
       }
+      </div>
     }
 
     <div class="menu-spacer"></div>
@@ -82,12 +141,29 @@
 
     <!-- Coords Status -->
     <div class="coords-readout">
-      <span class="coord-label">LAT</span>
-      <span class="coord-val">{{ cameraLat() }}</span>
-      <span class="coord-label">LON</span>
-      <span class="coord-val">{{ cameraLon() }}</span>
+      <button class="coord-format" (click)="cycleCoordFormat()" title="Coordinate format: click for MGRS / DD / DMS / UTM" id="coord-format-btn">{{ displayOptions().coordFormat }}</button>
+      <span class="coord-val coord-main" [title]="cursorOnMap() ? 'Position under the pointer' : 'Map centre'">{{ cursorText() }}</span>
+      <button class="coord-goto" (click)="toggleGoTo()" title="Go to coordinate (Ctrl+G)" id="goto-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>
+      </button>
       <span class="coord-label">Z</span>
       <span class="coord-val">{{ cameraZoom() }}</span>
+      @if (showGoTo()) {
+        <div class="goto-pop" (click)="$event.stopPropagation()">
+          <div class="goto-title">Go to coordinate</div>
+          <div class="goto-row">
+            <input id="goto-input" class="goto-input" placeholder="35VLD 23625 15562 · 56.95, 24.1 · 56°57'N 24°06'E"
+              [value]="goToText()" (input)="goToText.set($any($event.target).value); goToError.set(null)"
+              (keydown.enter)="goToCoordinate()" (keydown.escape)="showGoTo.set(false)" />
+            <button class="goto-go" (click)="goToCoordinate()">Go</button>
+          </div>
+          @if (goToError()) {
+            <div class="goto-error">{{ goToError() }}</div>
+          } @else {
+            <div class="goto-hint">MGRS, decimal degrees or degrees-minutes-seconds</div>
+          }
+        </div>
+      }
     </div>
   </header>
 
@@ -96,19 +172,19 @@
     <div class="squad-quick-actions">
       <span class="subbar-tag">SQUADS & INFANTRY:</span>
       <button class="tactical-chip friendly" (click)="quickDeployFriendlySquad()" title="Click map to deploy Friendly Assault Squad (8 Pax)">
-        <span class="chip-icon">👥</span> + Friendly Squad
+        <span class="chip-icon">👥</span> <span class="chip-label">+ Friendly Squad</span>
       </button>
       <button class="tactical-chip friendly" (click)="quickDeployFriendlySolo()" title="Click map to deploy Solo Friendly Operator / Marksman">
-        <span class="chip-icon">👤</span> + Lone Operator
+        <span class="chip-icon">👤</span> <span class="chip-label">+ Lone Operator</span>
       </button>
       <button class="tactical-chip hostile" (click)="quickDeployEnemySquad()" title="Click map to deploy Hostile Infantry Squad (8 Pax)">
-        <span class="chip-icon">👥</span> + Enemy Squad
+        <span class="chip-icon">👥</span> <span class="chip-label">+ Enemy Squad</span>
       </button>
       <button class="tactical-chip hostile" (click)="quickDeployEnemySolo()" title="Click map to deploy Enemy Lone Sentry / Sniper">
-        <span class="chip-icon">🎯</span> + Enemy Sentry
+        <span class="chip-icon">🎯</span> <span class="chip-label">+ Enemy Sentry</span>
       </button>
       <button class="tactical-chip builder" (click)="openUnitBuilder()" title="Open Custom Squad / Solo Unit Builder">
-        <span class="chip-icon">⚙️</span> Custom Builder
+        <span class="chip-icon">⚙️</span> <span class="chip-label">Custom Builder</span>
       </button>
     </div>
 
@@ -123,6 +199,11 @@
 
     <!-- Simulation Playback Controls -->
     <div class="sim-controls">
+      <select class="sim-coa" [value]="mission().activeCoaId" (change)="switchCoa($any($event.target).value)" title="Course of action" id="sim-coa-select">
+        @for (coa of mission().coas; track coa.id) {
+          <option [value]="coa.id" [selected]="coa.id === mission().activeCoaId">{{ coa.name }}</option>
+        }
+      </select>
       <span class="subbar-tag">SIMULATION:</span>
       @if (!isSimulating()) {
         <button class="sim-btn play" (click)="playSimulation()" title="Play simultaneous movement simulation">
@@ -138,17 +219,41 @@
       <button class="sim-btn reset" (click)="resetSimulation()" title="Reset to start">
         <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
       </button>
-      <input
-        type="range"
-        class="sim-scrubber"
-        min="0"
-        max="1"
-        step="0.01"
-        [value]="simulationProgress()"
-        (input)="onScrubSimulation(+$any($event.target).value)"
-        title="Scrub operational timeline"
-      />
-      <span class="sim-pct">{{ (simulationProgress() * 100).toFixed(0) }}%</span>
+      <div class="sim-track">
+        <div class="phase-bands" aria-hidden="true">
+          @for (b of phaseBands(); track b.id) {
+            <span class="phase-band" [style.left.%]="b.left" [style.width.%]="b.width" [style.background]="b.color" [title]="b.name"></span>
+          }
+        </div>
+        <input
+          type="range"
+          class="sim-scrubber"
+          min="0"
+          max="1"
+          step="0.001"
+          [value]="simulationProgress()"
+          (input)="onScrubSimulation(+$any($event.target).value)"
+          title="Scrub operational timeline"
+        />
+      </div>
+      <span class="sim-clock" title="Elapsed mission time / longest roadmap">{{ simulationClock() }}</span>
+      @if (currentPhase(); as phase) {
+        <button class="sim-phase" [style.--phase]="phase.color" (click)="openPlanner('phases')" [title]="'Current phase. ' + (phase.notes || 'Click to edit the mission plan.')" id="sim-phase-chip">
+          <i></i>{{ phase.name }}
+        </button>
+      }
+      @if (missionDtg(); as dtg) {
+        <span class="sim-dtg" title="Date-time group at this point of the mission (H-hour + elapsed)">{{ dtg }}</span>
+      }
+      <select
+        class="sim-speed"
+        (change)="setSimulationSpeed(+$any($event.target).value)"
+        title="Playback speed: simulated minutes per real minute"
+      >
+        @for (speed of simulationSpeeds; track speed) {
+          <option [value]="speed" [selected]="speed === simulationSpeed()">{{ speed }}×</option>
+        }
+      </select>
     </div>
   </div>
 
@@ -173,6 +278,33 @@
             (input)="onSearchChange($any($event.target).value)"
           />
         </div>
+        <div class="search-input-wrap type-finder">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="8"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
+          </svg>
+          <input
+            id="catalog-search-input"
+            class="search-input"
+            type="text"
+            placeholder="Find a marker type to place… ({{ catalogTypeCount }} types)"
+            [value]="catalogQuery()"
+            (input)="catalogQuery.set($any($event.target).value)"
+            (keydown.escape)="catalogQuery.set('')"
+          />
+        </div>
+        @if (catalogQuery().trim()) {
+          <div class="catalog-results">
+            @for (item of catalogResults(); track item.typeId) {
+              <button class="catalog-btn" (click)="selectCatalogItem(item); catalogQuery.set('')" [title]="item.defaultDescription">
+                <img class="catalog-icon" [src]="catalogIcon(item)" alt="" />
+                <span class="catalog-name">{{ item.name }}</span>
+                <span class="catalog-cat">{{ catalog[item.category].title }}</span>
+              </button>
+            } @empty {
+              <div class="catalog-empty">No marker type matches “{{ catalogQuery() }}”.</div>
+            }
+          </div>
+        }
         <div class="filter-row">
           <select class="filter-select" [value]="factionFilter()" (change)="onFactionFilterChange($any($event.target).value)" id="faction-filter">
             @for (opt of factionOptions; track opt.value) {
@@ -206,8 +338,7 @@
                   [title]="item.defaultDescription"
                   [id]="'catalog-' + item.typeId"
                 >
-                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
-                  {{ item.name }}
+                  <img class="catalog-icon" [src]="catalogIcon(item)" alt="" /><span class="catalog-name">{{ item.name }}</span>
                 </button>
               }
             </div>
@@ -215,7 +346,7 @@
               <div class="marker-mini-list">
                 @for (m of markersInCategory('UNITS_PERSONNEL'); track m.id) {
                   <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
-                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
                   </div>
@@ -239,8 +370,7 @@
             <div class="catalog-grid">
               @for (item of catalog.VEHICLES_TRANSPORT.items; track item.typeId) {
                 <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
-                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
-                  {{ item.name }}
+                  <img class="catalog-icon" [src]="catalogIcon(item)" alt="" /><span class="catalog-name">{{ item.name }}</span>
                 </button>
               }
             </div>
@@ -248,7 +378,7 @@
               <div class="marker-mini-list">
                 @for (m of markersInCategory('VEHICLES_TRANSPORT'); track m.id) {
                   <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
-                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
                   </div>
@@ -272,8 +402,7 @@
             <div class="catalog-grid">
               @for (item of catalog.POSITIONS_INFRASTRUCTURE.items; track item.typeId) {
                 <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
-                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
-                  {{ item.name }}
+                  <img class="catalog-icon" [src]="catalogIcon(item)" alt="" /><span class="catalog-name">{{ item.name }}</span>
                 </button>
               }
             </div>
@@ -281,7 +410,7 @@
               <div class="marker-mini-list">
                 @for (m of markersInCategory('POSITIONS_INFRASTRUCTURE'); track m.id) {
                   <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
-                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
                   </div>
@@ -312,8 +441,7 @@
             <div class="catalog-grid">
               @for (item of catalog.HAZARDS_INCIDENTS.items; track item.typeId) {
                 <button class="catalog-btn hazard-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
-                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
-                  {{ item.name }}
+                  <img class="catalog-icon" [src]="catalogIcon(item)" alt="" /><span class="catalog-name">{{ item.name }}</span>
                 </button>
               }
             </div>
@@ -321,7 +449,7 @@
               <div class="marker-mini-list">
                 @for (m of markersInCategory('HAZARDS_INCIDENTS'); track m.id) {
                   <div class="marker-mini-row hazard-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
-                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
                   </div>
@@ -345,8 +473,7 @@
             <div class="catalog-grid">
               @for (item of catalog.OBJECTIVES_AREAS.items; track item.typeId) {
                 <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
-                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
-                  {{ item.name }}
+                  <img class="catalog-icon" [src]="catalogIcon(item)" alt="" /><span class="catalog-name">{{ item.name }}</span>
                 </button>
               }
             </div>
@@ -354,7 +481,7 @@
               <div class="marker-mini-list">
                 @for (m of markersInCategory('OBJECTIVES_AREAS'); track m.id) {
                   <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
-                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
                   </div>
@@ -378,8 +505,7 @@
             <div class="catalog-grid">
               @for (item of catalog.MEDICAL_CIVILIAN.items; track item.typeId) {
                 <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
-                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
-                  {{ item.name }}
+                  <img class="catalog-icon" [src]="catalogIcon(item)" alt="" /><span class="catalog-name">{{ item.name }}</span>
                 </button>
               }
             </div>
@@ -387,7 +513,7 @@
               <div class="marker-mini-list">
                 @for (m of markersInCategory('MEDICAL_CIVILIAN'); track m.id) {
                   <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
-                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
                   </div>
@@ -411,8 +537,7 @@
             <div class="catalog-grid">
               @for (item of catalog.LOGISTICS_SUPPORT.items; track item.typeId) {
                 <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
-                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
-                  {{ item.name }}
+                  <img class="catalog-icon" [src]="catalogIcon(item)" alt="" /><span class="catalog-name">{{ item.name }}</span>
                 </button>
               }
             </div>
@@ -420,7 +545,7 @@
               <div class="marker-mini-list">
                 @for (m of markersInCategory('LOGISTICS_SUPPORT'); track m.id) {
                   <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
-                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
                   </div>
@@ -469,6 +594,34 @@
                 </div>
               </div>
               <div class="dopt-row">
+                <span class="dopt-name" title="MIL-STD-2525C draws units and equipment as NATO symbols; hazards, objectives and areas keep the tactical icons">Symbology</span>
+                <div class="icon-size-group">
+                  <button class="sz-btn" [class.active]="displayOptions().symbology === 'tactical'" (click)="setSymbology('tactical')" id="symbology-tactical">Tactical</button>
+                  <button class="sz-btn" [class.active]="displayOptions().symbology === 'standard'" (click)="setSymbology('standard')" id="symbology-standard">2525C</button>
+                </div>
+              </div>
+              <div class="dopt-row">
+                <span class="dopt-name" title="3D globe: low-poly 3D models for units, vehicles, aircraft and buildings, or flat icons">3D Objects</span>
+                <div class="icon-size-group">
+                  <button class="sz-btn" [class.active]="displayOptions().models3D" (click)="setDisplay({ models3D: true })" id="models3d-on">Models</button>
+                  <button class="sz-btn" [class.active]="!displayOptions().models3D" (click)="setDisplay({ models3D: false })" id="models3d-off">Icons</button>
+                </div>
+              </div>
+              <div class="dopt-row">
+                <span class="dopt-name" title="3D globe: real elevation from AWS Terrain Tiles (needs internet), or a smooth globe">3D Terrain</span>
+                <div class="icon-size-group">
+                  <button class="sz-btn" [class.active]="displayOptions().terrain3D" (click)="setDisplay({ terrain3D: true })" id="terrain3d-on">Relief</button>
+                  <button class="sz-btn" [class.active]="!displayOptions().terrain3D" (click)="setDisplay({ terrain3D: false })" id="terrain3d-off">Flat</button>
+                </div>
+              </div>
+              <div class="dopt-row">
+                <span class="dopt-name" title="2D map: nearby point markers merge into numbered clusters at zoom 11 and below. Click a cluster to zoom in.">Clustering</span>
+                <div class="icon-size-group">
+                  <button class="sz-btn" [class.active]="displayOptions().clusterMarkers" (click)="setDisplay({ clusterMarkers: true })" id="cluster-on">On</button>
+                  <button class="sz-btn" [class.active]="!displayOptions().clusterMarkers" (click)="setDisplay({ clusterMarkers: false })" id="cluster-off">Off</button>
+                </div>
+              </div>
+              <div class="dopt-row">
                 <span class="dopt-name">Labels</span>
                 <button class="toggle-btn" [class.on]="displayOptions().showLabels" (click)="toggleLabels()" id="toggle-labels">
                   {{ displayOptions().showLabels ? 'ON' : 'OFF' }}
@@ -476,9 +629,11 @@
               </div>
               <div class="dopt-row">
                 <span class="dopt-name">Grid</span>
-                <button class="toggle-btn" [class.on]="displayOptions().showGrid" (click)="toggleGrid()" id="toggle-grid">
-                  {{ displayOptions().showGrid ? 'ON' : 'OFF' }}
-                </button>
+                <div class="icon-size-group">
+                  <button class="sz-btn" [class.active]="!displayOptions().showGrid" (click)="setDisplay({ showGrid: false })" id="toggle-grid">Off</button>
+                  <button class="sz-btn" [class.active]="displayOptions().showGrid && displayOptions().gridStyle === 'MGRS'" (click)="setDisplay({ showGrid: true, gridStyle: 'MGRS' })" id="grid-mgrs">MGRS</button>
+                  <button class="sz-btn" [class.active]="displayOptions().showGrid && displayOptions().gridStyle === 'LATLON'" (click)="setDisplay({ showGrid: true, gridStyle: 'LATLON' })" id="grid-latlon">Lat/Lon</button>
+                </div>
               </div>
               <div class="dopt-row col">
                 <span class="dopt-name">Opacity: {{ (displayOptions().opacity * 100).toFixed(0) }}%</span>
@@ -498,6 +653,61 @@
         </button>
         @if (isSectionOpen(8)) {
           <div class="section-body">
+            <div class="layers-sub">Basemap</div>
+            <div class="basemap-list" role="radiogroup" aria-label="Basemap">
+              @for (b of layers.basemaps(); track b.id) {
+                <div class="basemap-row" [class.on]="b.id === layers.basemap().id">
+                  <button class="basemap-choice" role="radio" [attr.aria-checked]="b.id === layers.basemap().id" (click)="layers.setBasemap(b.id)" [title]="b.hint" [id]="'basemap-' + b.id">
+                    <span class="radio"></span>
+                    <span class="bm-label">{{ b.name }}</span>
+                    @if (b.kind === 'offline') { <span class="bm-tag">OFFLINE</span> }
+                  </button>
+                  @if (b.kind === 'offline') {
+                    <button class="bm-remove" (click)="removeOfflineMap(b.id.slice(8), b.name)" title="Remove from the list (the file stays on disk)">✕</button>
+                  }
+                </div>
+              }
+            </div>
+            <div class="layer-slider-row">
+              <span>Opacity</span>
+              <input type="range" min="0.1" max="1" step="0.05" [value]="layers.basemapOpacity()" (input)="layers.setBasemapOpacity(+$any($event.target).value)" aria-label="Basemap opacity" />
+              <span class="val">{{ (layers.basemapOpacity() * 100).toFixed(0) }}%</span>
+            </div>
+            @if (layers.offlineSupported) {
+              <div class="offline-actions">
+                <button class="mini-btn" (click)="addOfflineMap('mbtiles')" id="add-offline-mbtiles">+ MBTiles</button>
+                <button class="mini-btn" (click)="addOfflineMap('folder')" id="add-offline-folder">+ Tile folder</button>
+              </div>
+            } @else {
+              <div class="layers-note">Offline MBTiles and tile folders work in the desktop app.</div>
+            }
+
+            <div class="layers-sub">Overlays</div>
+            <div class="layer-toggle-row" id="layer-grid">
+              <span class="layer-name">{{ displayOptions().gridStyle === 'MGRS' ? 'MGRS grid' : 'Lat / Lon grid' }}</span>
+              <button class="vis-toggle" [class.on]="displayOptions().showGrid" (click)="setDisplay({ showGrid: !displayOptions().showGrid })" title="Toggle grid (Ctrl+Shift+G)">
+                @if (displayOptions().showGrid) {
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                } @else {
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                }
+              </button>
+            </div>
+            @for (id of overlayIds; track id) {
+              <div class="layer-toggle-row overlay-row" [id]="'overlay-' + id" [title]="overlayInfo[id].hint">
+                <span class="layer-name">{{ overlayInfo[id].name }}</span>
+                <input class="overlay-opacity" type="range" min="0.1" max="1" step="0.05" [value]="layers.overlays()[id].opacity" (input)="layers.setOverlay(id, { opacity: +$any($event.target).value })" [attr.aria-label]="overlayInfo[id].name + ' opacity'" [disabled]="!layers.overlays()[id].visible" />
+                <button class="vis-toggle" [class.on]="layers.overlays()[id].visible" (click)="layers.setOverlay(id, { visible: !layers.overlays()[id].visible })" [attr.aria-label]="'Show ' + overlayInfo[id].name">
+                  @if (layers.overlays()[id].visible) {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  } @else {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                  }
+                </button>
+              </div>
+            }
+
+            <div class="layers-sub">Marker categories</div>
             @for (layerCat of layerCategories; track layerCat.key) {
               <div class="layer-toggle-row" [id]="'layer-' + layerCat.key">
                 <span class="layer-icon">{{ layerCat.icon }}</span>
@@ -557,6 +767,33 @@
                   </div>
                 </div>
 
+                <!-- Icon -->
+                <div class="detail-field">
+                  <label class="detail-label">Icon</label>
+                  <div class="icon-current">
+                    <img [src]="markerIcon(m, 34)" alt="" />
+                    <span class="icon-current-name">{{ glyphLabel(m.symbolIcon) }}</span>
+                    <button class="mini-action-btn" (click)="showIconPicker.set(!showIconPicker())" id="icon-picker-toggle">{{ showIconPicker() ? 'Close' : 'Change…' }}</button>
+                    @if (m.symbolIcon !== defaultIconFor(m)) {
+                      <button class="mini-action-btn" (click)="resetMarkerIcon()" title="Back to the icon for {{ m.typeName }}">Reset</button>
+                    }
+                  </div>
+                  @if (showIconPicker()) {
+                    <div class="icon-picker" id="icon-picker">
+                      @for (group of glyphGroups; track group.label) {
+                        <div class="icon-picker-group">{{ group.label }}</div>
+                        <div class="icon-picker-grid">
+                          @for (key of group.keys; track key) {
+                            <button class="icon-picker-btn" [class.active]="m.symbolIcon === key" (click)="setMarkerIcon(key)" [title]="glyphLabel(key)">
+                              <img [src]="glyphIcon(key, m.faction)" alt="" />
+                            </button>
+                          }
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+
                 <!-- Faction Selector -->
                 <div class="detail-field">
                   <label class="detail-label">Faction / Status</label>
@@ -584,9 +821,29 @@
 
                 <!-- Coordinates -->
                 <div class="detail-field">
-                  <label class="detail-label">Coordinates</label>
-                  <div class="detail-static">{{ getMarkerCoordsDisplay(m) }}</div>
+                  <label class="detail-label">Coordinates · {{ displayOptions().coordFormat }}</label>
+                  <div class="detail-static coord-static">
+                    <span>{{ getMarkerCoordsDisplay(m) }}</span>
+                    <button class="mini-action-btn" (click)="copyMarkerCoords(m)" title="Copy to clipboard">Copy</button>
+                  </div>
                 </div>
+
+                @if (m.geometry.type === 'Point' || m.geometry.type === 'Circle') {
+                  <div class="detail-field">
+                    <label class="detail-label">Range Rings</label>
+                    <div class="ring-presets">
+                      @for (preset of ringPresets; track preset.label) {
+                        <button class="mini-action-btn" (click)="setRangeRings(preset.rings)" [title]="preset.title">{{ preset.label }}</button>
+                      }
+                      @if (m.display.rangeRings?.length) {
+                        <button class="mini-action-btn" (click)="setRangeRings([])">Clear</button>
+                      }
+                    </div>
+                    <input class="detail-input" type="text" id="detail-range-rings"
+                      placeholder="Radii, e.g. 500, 1km, 2.5km"
+                      [value]="ringsText(m)" (change)="setRangeRingsText($any($event.target).value)" />
+                  </div>
+                }
 
                 <!-- Description (Editable) -->
                 <div class="detail-field">
@@ -694,6 +951,13 @@
                       >
                         🏃 Rush (10 km/h)
                       </button>
+                      <button
+                        class="mode-chip"
+                        [class.active]="m.movementPlan?.movementMode === 'VEHICLE_CONVOY'"
+                        (click)="setMovementMode(m.id, 'VEHICLE_CONVOY', 30)"
+                      >
+                        🚚 Convoy (30 km/h)
+                      </button>
                     </div>
                   </div>
 
@@ -767,6 +1031,12 @@
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9"/></svg>
                     Center
                   </button>
+                  @if (profilePath(m); as path) {
+                    <button class="act-btn secondary" (click)="showElevationProfile(m)" id="detail-profile-btn" title="Elevation profile along this route or line">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20l6-9 4 5 3-4 7 8z"/></svg>
+                      Profile
+                    </button>
+                  }
                   <button class="act-btn secondary" (click)="duplicateSelectedMarker()" id="detail-duplicate-btn">
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                     Duplicate
@@ -787,7 +1057,154 @@
     <!-- ═══ MAP VIEWPORT (router outlet) ════════════════════════ -->
     <main class="map-main">
       <router-outlet />
+      <app-elevation-profile />
     </main>
 
   </div><!-- /workspace -->
+
+  @if (showLibrary()) {
+    <app-scenario-library (closed)="showLibrary.set(false)" (notify)="triggerBanner($event)" />
+  }
+
+  @if (plannerTab(); as tab) {
+    <app-mission-planner [tab]="tab" (closed)="plannerTab.set(null)" />
+  }
+
+  <!-- ══ CUSTOM UNIT BUILDER MODAL ════════════════════════════════ -->
+  @if (showUnitBuilderModal()) {
+    <div class="modal-backdrop" (click)="closeUnitBuilder()">
+      <div
+        class="unit-builder-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="unit-builder-title"
+        (click)="$event.stopPropagation()"
+      >
+        <div class="modal-header">
+          <span class="modal-icon">⚙️</span>
+          <h2 class="modal-title" id="unit-builder-title">Custom Unit Builder</h2>
+          <button class="modal-close" (click)="closeUnitBuilder()" title="Close (Esc)">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <!-- Faction -->
+          <div class="builder-field">
+            <label class="detail-label">Faction</label>
+            <div class="builder-seg">
+              <button
+                class="seg-btn friendly"
+                [class.active]="builderFaction() === 'FRIENDLY'"
+                (click)="builderFaction.set('FRIENDLY')"
+                id="builder-faction-friendly"
+              >Friendly</button>
+              <button
+                class="seg-btn hostile"
+                [class.active]="builderFaction() === 'HOSTILE'"
+                (click)="builderFaction.set('HOSTILE')"
+                id="builder-faction-hostile"
+              >Hostile</button>
+            </div>
+          </div>
+
+          <!-- Unit Type -->
+          <div class="builder-field">
+            <label class="detail-label">Unit Type</label>
+            <div class="builder-seg">
+              @for (t of builderTypeOptions; track t.value) {
+                <button
+                  class="seg-btn"
+                  [class.active]="builderType() === t.value"
+                  (click)="setBuilderType(t.value)"
+                  [id]="'builder-type-' + t.value"
+                >{{ t.label }}</button>
+              }
+            </div>
+          </div>
+
+          <!-- Identity -->
+          <div class="builder-grid">
+            <div class="builder-field">
+              <label class="detail-label" for="builder-name">Unit Name *</label>
+              <input id="builder-name" class="detail-input" type="text" [value]="builderName()" (input)="builderName.set($any($event.target).value)" />
+            </div>
+            <div class="builder-field">
+              <label class="detail-label" for="builder-callsign">Callsign *</label>
+              <input id="builder-callsign" class="detail-input" type="text" [value]="builderCallsign()" (input)="builderCallsign.set($any($event.target).value)" />
+            </div>
+            <div class="builder-field">
+              <label class="detail-label" for="builder-leader">Leader</label>
+              <input id="builder-leader" class="detail-input" type="text" [value]="builderLeaderName()" (input)="builderLeaderName.set($any($event.target).value)" />
+            </div>
+            <div class="builder-field">
+              <label class="detail-label" for="builder-headcount">Headcount</label>
+              <input
+                id="builder-headcount"
+                class="detail-input"
+                type="number"
+                min="1"
+                max="60"
+                [disabled]="builderType() !== 'SQUAD'"
+                [value]="builderHeadcount()"
+                (input)="builderHeadcount.set(+$any($event.target).value)"
+              />
+            </div>
+          </div>
+
+          <!-- Equipment -->
+          <div class="builder-grid">
+            <div class="builder-field">
+              <label class="detail-label" for="builder-primary">Primary Weapon</label>
+              <input id="builder-primary" class="detail-input" type="text" [value]="builderPrimaryWeapon()" (input)="builderPrimaryWeapon.set($any($event.target).value)" />
+            </div>
+            <div class="builder-field">
+              <label class="detail-label" for="builder-secondary">Secondary Weapon</label>
+              <input id="builder-secondary" class="detail-input" type="text" [value]="builderSecondaryWeapon()" (input)="builderSecondaryWeapon.set($any($event.target).value)" />
+            </div>
+          </div>
+
+          <!-- Movement -->
+          <div class="builder-field">
+            <label class="detail-label">Default Movement Mode</label>
+            <div class="mode-chips">
+              @for (mode of movementModeOptions; track mode.value) {
+                <button
+                  class="mode-chip"
+                  [class.active]="builderMovementMode() === mode.value"
+                  (click)="setBuilderMovementMode(mode.value)"
+                >{{ mode.label }}</button>
+              }
+            </div>
+          </div>
+          <div class="builder-field builder-speed">
+            <label class="detail-label" for="builder-speed">Speed (km/h)</label>
+            <input
+              id="builder-speed"
+              class="detail-input"
+              type="number"
+              min="0.5"
+              max="120"
+              step="0.5"
+              [value]="builderSpeedKmh()"
+              (input)="builderSpeedKmh.set(+$any($event.target).value)"
+            />
+          </div>
+
+          <p class="builder-hint">
+            The unit is placed at the centre of the current view. Drag it into position, then use
+            <strong>Plot Roadmap</strong> in the inspector to give it a route.
+          </p>
+        </div>
+
+        <div class="modal-footer">
+          @if (builderError(); as err) {
+            <span class="builder-error">{{ err }}</span>
+          }
+          <button class="act-btn secondary" (click)="closeUnitBuilder()">Cancel</button>
+          <button class="act-btn primary" [disabled]="!!builderError()" (click)="confirmUnitBuilder()" id="builder-deploy-btn">
+            Deploy Unit
+          </button>
+        </div>
+      </div>
+    </div>
+  }
 </div><!-- /desktop-shell -->

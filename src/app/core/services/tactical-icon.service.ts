@@ -1,17 +1,112 @@
 import { Injectable } from '@angular/core';
+import ms from 'milsymbol';
+import { glyphSvg } from '../icons/glyphs';
 import {
   FactionStatus,
   VerificationStatus,
   FACTION_CONFIG,
   VERIFICATION_CONFIG,
   MarkerCategory,
+  TacticalMarker,
+  STANDARD_SIDC_BY_TYPE,
+  buildSidc,
+  echelonForUnit,
+  factionToAffiliation,
 } from '../models/military.model';
+
+export type SymbologyMode = 'tactical' | 'standard';
+
+/** A rendered marker icon and where its geographic point sits inside it. */
+export interface MarkerSymbol {
+  url: string;
+  width: number;
+  height: number;
+  /** Pixel offset of the map position from the icon's top-left corner. */
+  anchorX: number;
+  anchorY: number;
+  /** True when drawn as a MIL-STD-2525C symbol, false for the custom icon. */
+  isStandard: boolean;
+}
 
 @Injectable({
   providedIn: 'root',
 })
 export class TacticalIconService {
   private cache = new Map<string, string>();
+  private standardCache = new Map<string, MarkerSymbol | null>();
+
+  /**
+   * Icon for a marker in the chosen symbology. Standard (MIL-STD-2525C) mode
+   * falls back to the custom tactical icon for markers with no valid standard
+   * symbol (hazards, objectives, areas) or with HAZARD/OBJECTIVE factions.
+   */
+  getMarkerSymbol(
+    marker: TacticalMarker,
+    size: number,
+    isSelected: boolean,
+    mode: SymbologyMode
+  ): MarkerSymbol {
+    if (mode === 'standard') {
+      const standard = this.getStandardSymbol(marker, size);
+      if (standard) return standard;
+    }
+    return {
+      url: this.generateMarkerDataUrl({
+        symbolIcon: marker.symbolIcon,
+        faction: marker.faction,
+        verification: marker.verification,
+        size,
+        isSelected,
+      }),
+      width: size,
+      height: size,
+      anchorX: size / 2,
+      anchorY: size / 2,
+      isStandard: false,
+    };
+  }
+
+  /** The full 15-char SIDC a marker would be drawn with, or null if none applies. */
+  standardSidcFor(marker: TacticalMarker): string | null {
+    const affiliation = factionToAffiliation(marker.faction);
+    const base = marker.sidc || STANDARD_SIDC_BY_TYPE[marker.typeId];
+    if (!affiliation || !base) return null;
+
+    const isUnit = base[4] === 'U';
+    const echelon = isUnit ? marker.echelon ?? echelonForUnit(marker.unitComposition?.unitType) : undefined;
+    const chars = buildSidc(base, affiliation, echelon).split('');
+    // Unconfirmed reports get the dashed "anticipated / planned" frame, so
+    // certainty is still readable without the custom verification badge.
+    chars[3] = marker.verification === 'unverified' || marker.verification === 'reported' ? 'A' : 'P';
+    return chars.join('');
+  }
+
+  private getStandardSymbol(marker: TacticalMarker, size: number): MarkerSymbol | null {
+    const sidc = this.standardSidcFor(marker);
+    if (!sidc) return null;
+
+    const key = `${sidc}-${size}`;
+    if (this.standardCache.has(key)) return this.standardCache.get(key)!;
+
+    // milsymbol's `size` is the frame height; scale so the overall footprint
+    // roughly matches the custom icons at the same size setting.
+    const symbol = new ms.Symbol(sidc, { size: Math.round(size * 0.62) });
+    let result: MarkerSymbol | null = null;
+    if (symbol.isValid()) {
+      const { width, height } = symbol.getSize();
+      const anchor = symbol.getAnchor();
+      result = {
+        url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(symbol.asSVG()),
+        width,
+        height,
+        anchorX: anchor.x,
+        anchorY: anchor.y,
+        isStandard: true,
+      };
+    }
+    this.standardCache.set(key, result);
+    return result;
+  }
 
   /**
    * Generates a complete SVG Data URL for any tactical marker.
@@ -145,211 +240,6 @@ export class TacticalIconService {
   }
 
   private getInnerGlyph(iconKey: string, accentColor: string): string {
-    switch (iconKey) {
-      // ── Units & Personnel ──
-      case 'squad':
-        return `
-          <circle cx="16" cy="16" r="3" fill="${accentColor}" />
-          <circle cx="24" cy="16" r="3" fill="${accentColor}" />
-          <circle cx="20" cy="24" r="3.5" fill="${accentColor}" />
-        `;
-      case 'team':
-        return `
-          <circle cx="17" cy="18" r="3" fill="${accentColor}" />
-          <circle cx="23" cy="18" r="3" fill="${accentColor}" />
-          <path d="M 14 26 C 14 22 26 22 26 26" stroke="${accentColor}" stroke-width="1.5" fill="none" />
-        `;
-      case 'operator':
-        return `
-          <circle cx="20" cy="16" r="3.5" fill="${accentColor}" />
-          <path d="M 15 26 C 15 22 25 22 25 26" stroke="${accentColor}" stroke-width="2" fill="none" />
-        `;
-      case 'patrol':
-        return `
-          <path d="M 15 27 L 17 20 L 19 22 L 21 16 L 24 20" stroke="${accentColor}" stroke-width="2" fill="none" stroke-linecap="round" />
-          <circle cx="21" cy="13" r="2.5" fill="${accentColor}" />
-        `;
-      case 'specialist':
-        return `
-          <circle cx="20" cy="16" r="3" fill="${accentColor}" />
-          <polygon points="20,21 22,25 25,25 23,28 24,31 20,29 16,31 17,28 15,25 18,25" fill="${accentColor}" />
-        `;
-      case 'reinforcement':
-        return `
-          <path d="M 12 20 L 28 20 M 20 12 L 20 28" stroke="${accentColor}" stroke-width="2.5" stroke-linecap="round" />
-        `;
-      case 'unknown_person':
-        return `
-          <text x="20" y="26" font-family="'Inter', sans-serif" font-weight="900" font-size="18" fill="${accentColor}" text-anchor="middle">?</text>
-        `;
-
-      // ── Vehicles & Transport ──
-      case 'transport':
-      case 'utility_veh':
-        return `
-          <rect x="12" y="16" width="16" height="8" rx="1.5" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <circle cx="16" cy="25" r="2" fill="${accentColor}" />
-          <circle cx="24" cy="25" r="2" fill="${accentColor}" />
-          <path d="M 18 16 L 21 13 L 26 13 L 28 16" fill="none" stroke="${accentColor}" stroke-width="1.5" />
-        `;
-      case 'apc_tank':
-        return `
-          <rect x="12" y="18" width="16" height="6" rx="3" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <circle cx="20" cy="16" r="3" fill="${accentColor}" />
-          <line x1="20" y1="16" x2="28" y2="14" stroke="${accentColor}" stroke-width="2" stroke-linecap="round" />
-        `;
-      case 'civilian_car':
-        return `
-          <path d="M 12 23 L 14 18 L 26 18 L 28 23 Z" fill="none" stroke="${accentColor}" stroke-width="1.8" />
-          <circle cx="15" cy="24" r="1.8" fill="${accentColor}" />
-          <circle cx="25" cy="24" r="1.8" fill="${accentColor}" />
-        `;
-      case 'ambulance':
-        return `
-          <rect x="12" y="16" width="16" height="9" rx="1" fill="none" stroke="${accentColor}" stroke-width="1.8" />
-          <path d="M 20 18 L 20 23 M 17.5 20.5 L 22.5 20.5" stroke="${accentColor}" stroke-width="2" stroke-linecap="round" />
-        `;
-      case 'wreck_veh':
-        return `
-          <line x1="14" y1="14" x2="26" y2="26" stroke="${accentColor}" stroke-width="2.5" />
-          <line x1="26" y1="14" x2="14" y2="26" stroke="${accentColor}" stroke-width="2.5" />
-        `;
-
-      // ── Positions & Infrastructure ──
-      case 'checkpoint':
-        return `
-          <line x1="12" y1="26" x2="12" y2="15" stroke="${accentColor}" stroke-width="2.5" />
-          <line x1="12" y1="17" x2="28" y2="17" stroke="${accentColor}" stroke-width="2.5" stroke-dasharray="3 2" />
-          <circle cx="20" cy="17" r="3" fill="${accentColor}" />
-        `;
-      case 'roadblock':
-        return `
-          <rect x="12" y="16" width="16" height="8" fill="none" stroke="${accentColor}" stroke-width="2" stroke-dasharray="4 2" />
-          <line x1="12" y1="16" x2="28" y2="24" stroke="${accentColor}" stroke-width="1.5" />
-        `;
-      case 'compound':
-        return `
-          <rect x="13" y="13" width="14" height="14" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <rect x="17" y="17" width="6" height="6" fill="${accentColor}" />
-        `;
-      case 'obs_point':
-        return `
-          <circle cx="16" cy="20" r="4" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <circle cx="24" cy="20" r="4" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <line x1="20" y1="20" x2="20" y2="20" stroke="${accentColor}" stroke-width="2" />
-        `;
-      case 'antenna_tower':
-        return `
-          <line x1="20" y1="14" x2="20" y2="28" stroke="${accentColor}" stroke-width="2" />
-          <line x1="16" y1="28" x2="24" y2="28" stroke="${accentColor}" stroke-width="2" />
-          <path d="M 16 16 A 5 5 0 0 1 24 16" fill="none" stroke="${accentColor}" stroke-width="1.5" />
-          <path d="M 13 13 A 9 9 0 0 1 27 13" fill="none" stroke="${accentColor}" stroke-width="1.5" />
-        `;
-
-      // ── Hazards & Incidents ──
-      case 'bomb_suspected':
-      case 'bomb_confirmed':
-      case 'bomb':
-        return `
-          <circle cx="19" cy="22" r="6" fill="${accentColor}" />
-          <path d="M 22 17 Q 25 14 27 10" fill="none" stroke="${accentColor}" stroke-width="1.8" stroke-linecap="round" />
-          <path d="M 26 8 L 29 11 M 29 8 L 26 11" stroke="#facc15" stroke-width="1.5" stroke-linecap="round" />
-        `;
-      case 'uxo':
-        return `
-          <rect x="17" y="15" width="6" height="10" rx="3" fill="${accentColor}" />
-          <polygon points="17,25 20,28 23,25" fill="${accentColor}" />
-        `;
-      case 'cbrn':
-        return `
-          <circle cx="20" cy="20" r="2.5" fill="${accentColor}" />
-          <circle cx="20" cy="15" r="3.5" fill="none" stroke="${accentColor}" stroke-width="1.5" />
-          <circle cx="16" cy="23" r="3.5" fill="none" stroke="${accentColor}" stroke-width="1.5" />
-          <circle cx="24" cy="23" r="3.5" fill="none" stroke="${accentColor}" stroke-width="1.5" />
-        `;
-      case 'fire':
-        return `
-          <path d="M 20 12 C 16 17 14 20 14 24 C 14 28 17 30 20 30 C 23 30 26 28 26 24 C 26 20 22 17 20 12 Z" fill="${accentColor}" />
-        `;
-      case 'road_blocked':
-      case 'broken_bridge':
-        return `
-          <line x1="12" y1="20" x2="28" y2="20" stroke="${accentColor}" stroke-width="2" stroke-dasharray="2 2" />
-          <text x="20" y="24" font-family="'Inter', sans-serif" font-weight="900" font-size="12" fill="${accentColor}" text-anchor="middle">✕</text>
-        `;
-
-      // ── Objectives & Areas ──
-      case 'primary_obj':
-        return `
-          <circle cx="20" cy="20" r="7" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <circle cx="20" cy="20" r="2.5" fill="${accentColor}" />
-          <line x1="20" y1="10" x2="20" y2="30" stroke="${accentColor}" stroke-width="1.5" />
-          <line x1="10" y1="20" x2="30" y2="20" stroke="${accentColor}" stroke-width="1.5" />
-        `;
-      case 'secondary_obj':
-        return `
-          <circle cx="20" cy="20" r="6" fill="none" stroke="${accentColor}" stroke-width="1.8" stroke-dasharray="3 2" />
-          <circle cx="20" cy="20" r="2" fill="${accentColor}" />
-        `;
-      case 'poi':
-        return `
-          <path d="M 20 12 C 16.5 12 14 14.5 14 18 C 14 23 20 29 20 29 C 20 29 26 23 26 18 C 26 14.5 23.5 12 20 12 Z" fill="${accentColor}" />
-          <circle cx="20" cy="18" r="2" fill="#161b22" />
-        `;
-      case 'entry_exit':
-        return `
-          <path d="M 13 20 L 27 20 M 23 15 L 28 20 L 23 25" stroke="${accentColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-        `;
-      case 'rv_point':
-        return `
-          <polygon points="20,13 25,24 20,21 15,24" fill="${accentColor}" />
-        `;
-
-      // ── Medical & Civilian ──
-      case 'aid_station':
-      case 'hospital':
-        return `
-          <rect x="17.5" y="13" width="5" height="14" fill="${accentColor}" rx="1" />
-          <rect x="13" y="17.5" width="14" height="5" fill="${accentColor}" rx="1" />
-        `;
-      case 'civilian_group':
-        return `
-          <circle cx="16" cy="16" r="2.5" fill="${accentColor}" />
-          <circle cx="24" cy="16" r="2.5" fill="${accentColor}" />
-          <circle cx="20" cy="22" r="2.5" fill="${accentColor}" />
-        `;
-      case 'shelter':
-        return `
-          <path d="M 13 19 L 20 13 L 27 19 L 27 27 L 13 27 Z" fill="none" stroke="${accentColor}" stroke-width="2" />
-        `;
-
-      // ── Logistics & Support ──
-      case 'fuel_can':
-        return `
-          <rect x="14" y="15" width="12" height="13" rx="1.5" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <path d="M 16 15 L 16 12 L 20 12" stroke="${accentColor}" stroke-width="1.8" />
-          <line x1="16" y1="18" x2="24" y2="25" stroke="${accentColor}" stroke-width="1.5" />
-        `;
-      case 'wrench':
-        return `
-          <path d="M 15 15 L 25 25 M 25 15 L 15 25" stroke="${accentColor}" stroke-width="2.5" stroke-linecap="round" />
-        `;
-      case 'lightning':
-        return `
-          <polygon points="21,12 14,21 19,21 17,28 26,18 21,18" fill="${accentColor}" />
-        `;
-      case 'radio_set':
-        return `
-          <rect x="14" y="17" width="12" height="11" rx="1" fill="none" stroke="${accentColor}" stroke-width="2" />
-          <line x1="16" y1="17" x2="16" y2="10" stroke="${accentColor}" stroke-width="2" />
-          <circle cx="20" cy="22" r="2" fill="${accentColor}" />
-        `;
-
-      // Default fallback
-      default:
-        return `
-          <circle cx="20" cy="20" r="4" fill="${accentColor}" />
-        `;
-    }
+    return glyphSvg(iconKey, accentColor);
   }
 }

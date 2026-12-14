@@ -39,3 +39,22 @@ export function altitudeToZoom(altitude: number, lat: number = 0): number {
   const zoom = Math.log2(earthCircumference * Math.cos((lat * Math.PI) / 180) / (tileSize * metersPerPixel));
   return Math.max(0, Math.min(22, zoom));
 }
+
+// ── Exact 2D ↔ 3D scale matching ─────────────────────────────────────────────
+// Both views agree on "ground meters per screen pixel"; each engine converts
+// that to its own unit (OL zoom level / Cesium camera range) with its real size.
+
+const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
+
+/** Ground meters per pixel at a Web Mercator zoom level and latitude. */
+export function groundResolution(zoom: number, lat: number): number {
+  return (EARTH_CIRCUMFERENCE_M * Math.cos((lat * Math.PI) / 180)) / (256 * Math.pow(2, zoom));
+}
+
+/** Web Mercator zoom level that shows `metersPerPixel` at `lat`. */
+export function zoomFromGroundResolution(metersPerPixel: number, lat: number): number {
+  const zoom = Math.log2(
+    (EARTH_CIRCUMFERENCE_M * Math.cos((lat * Math.PI) / 180)) / (256 * Math.max(metersPerPixel, 1e-6))
+  );
+  return Math.max(0, Math.min(22, zoom));
+}

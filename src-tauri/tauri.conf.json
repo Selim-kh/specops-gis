@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "windows-gis-desktop",
+  "productName": "SPECOPS GIS",
   "version": "0.1.0",
-  "identifier": "com.tauri.dev",
+  "identifier": "com.specopsgis.desktop",
   "build": {
     "frontendDist": "../dist/windows-gis-desktop/browser",
     "devUrl": "http://localhost:4200",
@@ -28,7 +28,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -38,6 +41,18 @@
     ],
     "android": {
       "debugApplicationIdSuffix": ".debug"
+    },
+    "category": "Productivity",
+    "shortDescription": "Tactical GIS and mission planner",
+    "longDescription": "Offline-capable 2D/3D tactical map for mission planning: MIL-STD symbology, MGRS, terrain line of sight, routes and timelines, phases and courses of action, briefings.",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
     }
   }
 }

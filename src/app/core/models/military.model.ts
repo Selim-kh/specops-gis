@@ -1,4 +1,5 @@
 // Unified Tactical & Operations GIS Data Model
+import { EXTENDED_CATALOG } from './catalog-extended';
 // Shared between OpenLayers (2D) and CesiumJS (3D)
 
 export type FactionStatus =
@@ -33,7 +34,9 @@ export type DrawingToolType =
   | 'CIRCLE'
   | 'POLYGON'
   | 'TEXT_LABEL'
-  | 'MEASURE';
+  | 'MEASURE'
+  | 'LOS'
+  | 'VIEWSHED';
 
 export type MilAffiliation =
   | 'FRIENDLY'
@@ -86,6 +89,8 @@ export interface MarkerDisplayPreferences {
   opacity: number;             // 0.2 to 1.0
   height3D: number;            // Elevation offset in meters for 3D
   remainVisibleZoomOut3D: boolean;
+  /** Range rings drawn around the marker, radii in metres (weapon / sensor ranges). */
+  rangeRings?: number[];
 }
 
 export interface MovementWaypoint {
@@ -263,6 +268,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'reinforcement_group', name: 'Reinforcement Group', category: 'UNITS_PERSONNEL', defaultFaction: 'FRIENDLY', symbolIcon: 'reinforcement', defaultDescription: 'Quick Reaction Force (QRF) or reserve element' },
       { typeId: 'unknown_group', name: 'Unknown Group', category: 'UNITS_PERSONNEL', defaultFaction: 'UNKNOWN_UNVERIFIED', symbolIcon: 'unknown_person', defaultDescription: 'Unidentified armed or unarmed group in sector' },
       { typeId: 'custom_unit', name: 'Custom Unit Type', category: 'UNITS_PERSONNEL', defaultFaction: 'FRIENDLY', symbolIcon: 'custom', defaultDescription: 'User-specified tactical unit entry' },
+      ...EXTENDED_CATALOG.UNITS_PERSONNEL,
     ],
   },
   VEHICLES_TRANSPORT: {
@@ -277,6 +283,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'emergency_vehicle', name: 'Emergency Vehicle', category: 'VEHICLES_TRANSPORT', defaultFaction: 'MEDICAL_SAFETY', symbolIcon: 'ambulance', defaultDescription: 'Ambulance, fire engine, or search & rescue' },
       { typeId: 'disabled_vehicle', name: 'Disabled or Abandoned Vehicle', category: 'VEHICLES_TRANSPORT', defaultFaction: 'NEUTRAL', symbolIcon: 'wreck_veh', defaultDescription: 'Immobilized, destroyed, or abandoned vehicle' },
       { typeId: 'custom_vehicle', name: 'Custom Vehicle Marker', category: 'VEHICLES_TRANSPORT', defaultFaction: 'FRIENDLY', symbolIcon: 'custom_veh', defaultDescription: 'Custom transport or maritime asset' },
+      ...EXTENDED_CATALOG.VEHICLES_TRANSPORT,
     ],
   },
   POSITIONS_INFRASTRUCTURE: {
@@ -292,6 +299,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'temporary_structure', name: 'Temporary Structure', category: 'POSITIONS_INFRASTRUCTURE', defaultFaction: 'NEUTRAL', symbolIcon: 'tent_structure', defaultDescription: 'Bivouac tent, guard shack, or field shelter' },
       { typeId: 'damaged_infrastructure', name: 'Damaged Infrastructure', category: 'POSITIONS_INFRASTRUCTURE', defaultFaction: 'HAZARD_WARNING', symbolIcon: 'damaged_bldg', defaultDescription: 'Structural collapse, breached wall, or blast damage' },
       { typeId: 'restricted_area', name: 'Restricted-Access Area', category: 'POSITIONS_INFRASTRUCTURE', defaultFaction: 'HAZARD_WARNING', symbolIcon: 'restricted_zone', defaultDescription: 'No-go zone, restricted military boundary' },
+      ...EXTENDED_CATALOG.POSITIONS_INFRASTRUCTURE,
     ],
   },
   HAZARDS_INCIDENTS: {
@@ -308,6 +316,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'environmental_hazard', name: 'Environmental Hazard', category: 'HAZARDS_INCIDENTS', defaultFaction: 'HAZARD_WARNING', symbolIcon: 'flood', defaultDescription: 'Flooding, landslide, or dangerous terrain' },
       { typeId: 'unverified_report', name: 'Unverified Report', category: 'HAZARDS_INCIDENTS', defaultFaction: 'UNKNOWN_UNVERIFIED', symbolIcon: 'unverified_rpt', defaultDescription: 'Initial spot report requiring reconnaissance verification' },
       { typeId: 'cleared_hazard', name: 'Cleared or Resolved Hazard', category: 'HAZARDS_INCIDENTS', defaultFaction: 'NEUTRAL', symbolIcon: 'cleared_hazard', defaultDescription: 'Previously dangerous hazard neutralized or safe' },
+      ...EXTENDED_CATALOG.HAZARDS_INCIDENTS,
     ],
   },
   OBJECTIVES_AREAS: {
@@ -324,6 +333,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'evacuation_area', name: 'Evacuation Area', category: 'OBJECTIVES_AREAS', defaultFaction: 'MEDICAL_SAFETY', symbolIcon: 'evac_area', defaultDescription: 'Designated casualty, civilian or tactical evac zone' },
       { typeId: 'observation_area', name: 'Observation or Review Area', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'review_area', defaultDescription: 'Sector designated for reconnaissance review' },
       { typeId: 'custom_objective', name: 'Custom Objective', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'custom_obj', defaultDescription: 'User-specified mission objective' },
+      ...EXTENDED_CATALOG.OBJECTIVES_AREAS,
     ],
   },
   MEDICAL_CIVILIAN: {
@@ -339,6 +349,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'protected_location', name: 'Protected Location', category: 'MEDICAL_CIVILIAN', defaultFaction: 'MEDICAL_SAFETY', symbolIcon: 'protected_loc', defaultDescription: 'Red Cross, NGO or culturally protected asset' },
       { typeId: 'emergency_assembly_area', name: 'Emergency Assembly Area', category: 'MEDICAL_CIVILIAN', defaultFaction: 'MEDICAL_SAFETY', symbolIcon: 'assembly_pt', defaultDescription: 'Muster point for displaced persons' },
       { typeId: 'safety_perimeter', name: 'Safety Perimeter', category: 'MEDICAL_CIVILIAN', defaultFaction: 'MEDICAL_SAFETY', symbolIcon: 'safety_perim', defaultDescription: 'Secured cordon perimeter around non-combatants' },
+      ...EXTENDED_CATALOG.MEDICAL_CIVILIAN,
     ],
   },
   LOGISTICS_SUPPORT: {
@@ -353,6 +364,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'storage_facility', name: 'Storage Facility', category: 'LOGISTICS_SUPPORT', defaultFaction: 'NEUTRAL', symbolIcon: 'warehouse', defaultDescription: 'Warehouse, bunker, or logistical cache' },
       { typeId: 'maintenance_location', name: 'Maintenance Location', category: 'LOGISTICS_SUPPORT', defaultFaction: 'FRIENDLY', symbolIcon: 'gears', defaultDescription: 'Technical workshop and weapons repair station' },
       { typeId: 'resource_marker', name: 'Resource Marker', category: 'LOGISTICS_SUPPORT', defaultFaction: 'FRIENDLY', symbolIcon: 'crate', defaultDescription: 'Tactical supply cache or airdrop container' },
+      ...EXTENDED_CATALOG.LOGISTICS_SUPPORT,
     ],
   },
 };
@@ -410,4 +422,112 @@ export function buildSidc(
     chars[11] = ECHELON_CODES[echelon];
   }
   return chars.join('').substring(0, 15);
+}
+
+// ── MIL-STD-2525C standard symbology (rendered with milsymbol) ─────────────
+// Base 15-char SIDCs per catalog type. Positions 2 (affiliation), 4 (status)
+// and 12 (echelon) are filled in per marker. Types with no frame-based 2525
+// unit/equipment symbol (hazards, objectives, areas, civilian sites) are left
+// out on purpose and keep the custom tactical icon in standard mode.
+// Every code here was checked with milsymbol's isValid().
+export const STANDARD_SIDC_BY_TYPE: Record<string, string> = {
+  // Units & personnel
+  squad: 'SFGPUCI--------',              // infantry
+  team: 'SFGPUCI--------',
+  individual_unit: 'SFGPUCI--------',
+  patrol_group: 'SFGPUCR--------',       // reconnaissance
+  specialist_team: 'SFGPUCE--------',    // engineer (EOD / breach)
+  reinforcement_group: 'SFGPUCI--------',
+  unknown_group: 'SFGPU----------',      // unit, function unknown
+  custom_unit: 'SFGPU----------',
+  // Vehicles & transport
+  transport_vehicle: 'SFGPUST--------',  // transportation unit
+  utility_vehicle: 'SFGPEVU--------',    // utility vehicle
+  armored_vehicle: 'SFGPEVAT-------',    // tank
+  civilian_vehicle: 'SFGPEVC--------',   // civilian vehicle
+  logistics_vehicle: 'SFGPUSS--------',  // supply
+  emergency_vehicle: 'SFGPEVUA-------',  // ambulance
+  custom_vehicle: 'SFGPEV---------',     // ground vehicle
+  // Positions & infrastructure
+  comms_facility: 'SFGPUUS--------',     // signal
+  // Medical
+  medical_aid_point: 'SFGPUSM--------',  // medical
+  medical_facility: 'SFGPUSMT-------',   // medical treatment facility
+  // Logistics & support
+  supply_point: 'SFGPUSS--------',
+  repair_facility: 'SFGPUSX--------',    // maintenance
+  fuel_resource: 'SFGPUSS3-------',      // class III (POL)
+  communications_equipment: 'SFGPUUS--------',
+  storage_facility: 'SFGPUSS--------',
+  maintenance_location: 'SFGPUSX--------',
+  resource_marker: 'SFGPUSS--------',
+  // Extended catalog
+  sniper_team: 'SFGPUCI--------',
+  machine_gun_team: 'SFGPUCI--------',
+  mortar_team: 'SFGPUCFM-------',        // mortar
+  anti_tank_team: 'SFGPUCAA-------',     // anti-armor
+  air_defense_team: 'SFGPUCD--------',   // air defense
+  command_post: 'SFGPU-----A----',       // unit with headquarters staff
+  eod_team: 'SFGPUCE--------',
+  medic_team: 'SFGPUSM--------',
+  forward_observer: 'SFGPUCFO-------',   // field artillery observer
+  k9_unit: 'SFGPUCI--------',
+  combat_divers: 'SFFP-----------',      // special operations forces
+  paratroopers: 'SFGPUCIA-------',       // airborne infantry
+  drone_operator: 'SFGPUCVU-------',     // unmanned aerial vehicle unit
+  insurgent_cell: 'SFGPUCI--------',
+  wheeled_apc: 'SFGPEVAA-------',        // armored personnel carrier
+  fuel_tanker: 'SFGPUSS3-------',
+  towed_artillery: 'SFGPUCF--------',    // field artillery
+  rocket_launcher: 'SFGPUCFR-------',    // rocket artillery
+  engineer_vehicle: 'SFGPEVE--------',   // engineer vehicle
+  bus: 'SFGPEVC--------',
+  train: 'SFGPEVT--------',
+  helicopter: 'SFAPMH---------',         // military rotary wing
+  attack_helicopter: 'SFAPMHA--------',  // attack helicopter
+  fighter_aircraft: 'SFAPMFF--------',   // fighter
+  cargo_aircraft: 'SFAPMFC--------',     // cargo airlift
+  uav_fixed_wing: 'SFAPMFQ--------',     // fixed-wing UAV
+  quadcopter: 'SFAPMHQ--------',         // rotary-wing UAV
+  patrol_boat: 'SFSPCP---------',        // patrol craft
+  radar_site: 'SFGPUUMR-------',         // radar unit
+  sam_site: 'SFGPUCDM-------',           // air defense missile
+  airfield: 'SFGPIBA--------',           // airport / air base
+  port: 'SFGPIBN--------',               // seaport
+  industrial_site: 'SFGPIUE--------',    // electric power installation
+  field_hospital: 'SFGPUSMT-------',
+  ammunition_point: 'SFGPUSS5-------',   // class V supply
+  rations_point: 'SFGPUSS1-------',      // class I supply
+  water_supply: 'SFGPUSSW-------',       // water supply
+  satellite_terminal: 'SFGPUUS--------',
+};
+
+/** 2525 affiliation for a faction, or null when the faction has no 2525 frame. */
+export function factionToAffiliation(faction: FactionStatus): MilAffiliation | null {
+  switch (faction) {
+    case 'FRIENDLY':
+    case 'MEDICAL_SAFETY':
+      return 'FRIENDLY';
+    case 'HOSTILE':
+      return 'HOSTILE';
+    case 'NEUTRAL':
+      return 'NEUTRAL';
+    case 'UNKNOWN_UNVERIFIED':
+      return 'UNKNOWN';
+    default:
+      return null; // HAZARD_WARNING, OBJECTIVE
+  }
+}
+
+/** Echelon implied by a unit's composition, for the amplifier above the frame. */
+export function echelonForUnit(unitType: UnitComposition['unitType'] | undefined): MilEchelon | undefined {
+  switch (unitType) {
+    case 'SQUAD':
+      return 'SQUAD';
+    case 'FIRETEAM':
+    case 'HEAVY_WEAPONS':
+      return 'TEAM';
+    default:
+      return undefined;
+  }
 }

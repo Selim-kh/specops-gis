@@ -1,5 +1,6 @@
 import {
   Component,
+  effect,
   ElementRef,
   ViewChild,
   AfterViewInit,
@@ -16,27 +17,34 @@ import View from 'ol/View';
 import TileLayer from 'ol/layer/Tile';
 import VectorLayer from 'ol/layer/Vector';
 import Graticule from 'ol/layer/Graticule';
-import OSM from 'ol/source/OSM';
 import XYZ from 'ol/source/XYZ';
+import Cluster from 'ol/source/Cluster';
+import { boundingExtent } from 'ol/extent';
 import VectorSource from 'ol/source/Vector';
 import Feature from 'ol/Feature';
 import Point from 'ol/geom/Point';
 import LineString from 'ol/geom/LineString';
-import Polygon from 'ol/geom/Polygon';
+import Polygon, { circular } from 'ol/geom/Polygon';
 import CircleGeom from 'ol/geom/Circle';
-import { fromLonLat, toLonLat } from 'ol/proj';
+import MultiPolygon from 'ol/geom/MultiPolygon';
+import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 import { Style, Icon, Stroke, Fill, Text, Circle as CircleStyle } from 'ol/style';
 import Draw from 'ol/interaction/Draw';
 import Modify from 'ol/interaction/Modify';
-import { getLength } from 'ol/sphere';
+import { buildMgrsGrid, mgrsGridStyle } from './mgrs-grid';
+import { formatBearing, formatDistance, toMgrs } from '../../core/utils/mgrs';
 
 // Core GIS and Military services
 import { ViewportSyncService } from '../../core/services/viewport-sync.service';
 import {
   MilitaryOperationsService,
   GlobalDisplayOptions,
+  DEFAULT_DISPLAY_OPTIONS,
 } from '../../core/services/military-operations.service';
 import { TacticalIconService } from '../../core/services/tactical-icon.service';
+import { TerrainAnalysisService } from '../../core/services/terrain-analysis.service';
+import { MapSnapshot, MapSnapshotService } from '../../core/services/map-snapshot.service';
+import { BasemapDef, HILLSHADE_LIGHT_URL, HILLSHADE_URL, LayerManagerService, OverlayId, OverlayState } from '../../core/services/layer-manager.service';
 import {
   TacticalMarker,
   DrawingToolType,
@@ -46,7 +54,18 @@ import {
   VERIFICATION_CONFIG,
   CatalogItem,
 } from '../../core/models/military.model';
-import { CARTO_CONFIG } from '../../core/constants/map.constants';
+import {
+  bearingDegrees,
+  calculateDistanceMeters,
+  getMarkerOrigin,
+  hasPlayableRoadmap,
+  simulatePosition,
+} from '../../core/utils/movement-sim';
+
+/** At this zoom and below, point markers are drawn as clusters (when the option is on). */
+const CLUSTER_MAX_ZOOM = 11;
+/** Route and waypoint names show below this resolution (m/px, about zoom 13). */
+const ROUTE_LABEL_MAX_RESOLUTION = 20;
 
 @Component({
   selector: 'app-map-2d',
@@ -65,32 +84,31 @@ import { CARTO_CONFIG } from '../../core/constants/map.constants';
 
       <!-- Tactical Map Overlay Controls -->
       <div class="tactical-hud-controls">
-        <!-- Base Layer Switcher -->
-        <div class="hud-pill-group">
-          <button
-            class="hud-pill-btn"
-            [class.active]="activeBaseLayer === 'dark'"
-            (click)="setBaseLayer('dark')"
-            title="Tactical Dark Base Map"
-          >
-            Tactical Dark
+        <!-- Basemap picker (shared with the 3D globe and the Layers panel) -->
+        <div class="hud-pill-group basemap-picker">
+          <button class="hud-pill-btn active" (click)="basemapMenuOpen = !basemapMenuOpen" [title]="layers.basemap().hint" id="basemap-btn">
+            {{ layers.basemap().name }} ▾
           </button>
-          <button
-            class="hud-pill-btn"
-            [class.active]="activeBaseLayer === 'satellite'"
-            (click)="setBaseLayer('satellite')"
-            title="Satellite Imagery"
-          >
-            Satellite
-          </button>
-          <button
-            class="hud-pill-btn"
-            [class.active]="activeBaseLayer === 'osm'"
-            (click)="setBaseLayer('osm')"
-            title="OpenStreetMap Topo"
-          >
-            Street / Topo
-          </button>
+          @if (basemapMenuOpen) {
+            <div class="basemap-menu" role="menu">
+              @for (b of layers.basemaps(); track b.id) {
+                @if (b.kind === 'offline' && $first === false && layers.basemaps()[$index - 1].kind === 'online') {
+                  <div class="bm-sep">Offline</div>
+                }
+                <button class="bm-opt" role="menuitemradio" [attr.aria-checked]="b.id === layers.basemap().id" [class.on]="b.id === layers.basemap().id" (click)="setBaseLayer(b.id)">
+                  <span class="bm-name">{{ b.name }}</span>
+                  <span class="bm-hint">{{ b.hint }}</span>
+                </button>
+              }
+              <div class="bm-sep">Offline maps</div>
+              @if (layers.offlineSupported) {
+                <button class="bm-opt add" (click)="addOfflineMap('mbtiles')"><span class="bm-name">+ Add MBTiles file…</span></button>
+                <button class="bm-opt add" (click)="addOfflineMap('folder')"><span class="bm-name">+ Add tile folder…</span><span class="bm-hint">&lt;z&gt;/&lt;x&gt;/&lt;y&gt;.png, e.g. from QGIS "Generate XYZ tiles"</span></button>
+              } @else {
+                <div class="bm-note">Offline MBTiles and tile folders work in the desktop app.</div>
+              }
+            </div>
+          }
         </div>
 
         <!-- Quick View Actions -->
@@ -246,7 +264,57 @@ import { CARTO_CONFIG } from '../../core/constants/map.constants';
           </svg>
           <span>Measure</span>
         </button>
+
+        <div class="dock-divider"></div>
+
+        <!-- Line of sight -->
+        <button
+          class="dock-btn"
+          [class.active]="activeTool === 'LOS'"
+          (click)="selectTool('LOS')"
+          title="Line of sight: click the observer, then the target"
+          id="tool-los"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2">
+            <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>
+          </svg>
+          <span>LOS</span>
+        </button>
+
+        <!-- Viewshed -->
+        <button
+          class="dock-btn"
+          [class.active]="activeTool === 'VIEWSHED'"
+          (click)="selectTool('VIEWSHED')"
+          title="Viewshed: click an observation point to see what ground it covers"
+          id="tool-viewshed"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2">
+            <path d="M12 12L4 5a11 11 0 0 1 16 0z" fill="rgba(34,197,94,0.25)"/><circle cx="12" cy="12" r="2"/><path d="M3 19h18"/>
+          </svg>
+          <span>Viewshed</span>
+        </button>
       </div>
+
+      <!-- Terrain tool options -->
+      @if (activeTool === 'LOS' || activeTool === 'VIEWSHED') {
+        <div class="terrain-options" id="terrain-options">
+          <span class="to-title">{{ activeTool === 'LOS' ? 'LINE OF SIGHT' : 'VIEWSHED' }}</span>
+          <label>Observer
+            <input type="number" min="0" max="500" step="1" [value]="terrain.observerHeight()"
+              (change)="terrain.observerHeight.set(+$any($event.target).value || 0)" /> m</label>
+          <label>Target
+            <input type="number" min="0" max="500" step="1" [value]="terrain.targetHeight()"
+              (change)="terrain.targetHeight.set(+$any($event.target).value || 0)" /> m</label>
+          @if (activeTool === 'VIEWSHED') {
+            <label>Radius
+              <input type="number" min="200" max="20000" step="100" [value]="terrain.viewshedRadius()"
+                (change)="terrain.viewshedRadius.set(clampRadius(+$any($event.target).value))" /> m</label>
+          }
+          <span class="to-hint">{{ activeTool === 'LOS' ? 'Click observer, then target' : 'Click an observation point' }}</span>
+          <button class="to-clear" (click)="clearAnalysis()">Clear</button>
+        </div>
+      }
 
       <!-- Live Hover Unit Tooltip -->
       @if (hoveredMarker) {
@@ -365,6 +433,45 @@ import { CARTO_CONFIG } from '../../core/constants/map.constants';
         pointer-events: auto;
       }
 
+      :host ::ng-deep .ol-hillshade { mix-blend-mode: var(--hillshade-blend, multiply); }
+      .basemap-picker { position: relative; }
+      .basemap-menu {
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 0;
+        width: 260px;
+        max-height: 60vh;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        padding: 4px;
+        background: rgba(13, 17, 23, 0.97);
+        border: 1px solid rgba(0, 212, 255, 0.35);
+        border-radius: 8px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+        pointer-events: auto;
+      }
+      .bm-opt {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 1px;
+        padding: 6px 9px;
+        background: none;
+        border: none;
+        border-radius: 5px;
+        cursor: pointer;
+        text-align: left;
+        color: #c9d1d9;
+        &:hover { background: rgba(255, 255, 255, 0.06); }
+        &.on { background: rgba(0, 212, 255, 0.12); .bm-name { color: #00d4ff; } }
+        &.add .bm-name { color: #8b949e; }
+      }
+      .bm-name { font-size: 12px; font-weight: 600; }
+      .bm-hint { font-size: 10.5px; color: #6e7681; }
+      .bm-sep { font-size: 9.5px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; color: #484f58; padding: 8px 9px 3px; }
+      .bm-note { font-size: 11px; color: #6e7681; padding: 4px 9px 6px; }
+
       .hud-pill-btn {
         background: transparent;
         border: none;
@@ -416,6 +523,47 @@ import { CARTO_CONFIG } from '../../core/constants/map.constants';
         &.active {
           color: #00d4ff;
           background: rgba(0, 212, 255, 0.15);
+        }
+      }
+
+      /* Terrain tool options (above the dock) */
+      .terrain-options {
+        position: absolute;
+        bottom: 74px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 6px 12px;
+        background: rgba(13, 17, 23, 0.94);
+        border: 1px solid rgba(34, 197, 94, 0.45);
+        border-radius: 8px;
+        font: 11px 'Inter', sans-serif;
+        color: #8b949e;
+        z-index: 110;
+        white-space: nowrap;
+        .to-title { color: #22c55e; font-weight: 700; letter-spacing: 0.6px; font-size: 10px; }
+        label { display: flex; align-items: center; gap: 5px; }
+        input {
+          width: 58px;
+          background: #0d1117;
+          border: 1px solid rgba(48, 54, 61, 0.9);
+          border-radius: 4px;
+          color: #e6edf3;
+          font: 11px 'Roboto Mono', monospace;
+          padding: 3px 5px;
+        }
+        .to-hint { color: #6e7681; font-style: italic; }
+        .to-clear {
+          background: transparent;
+          border: 1px solid rgba(48, 54, 61, 0.9);
+          color: #c9d1d9;
+          border-radius: 4px;
+          padding: 3px 9px;
+          cursor: pointer;
+          font-size: 11px;
+          &:hover { border-color: #ef4444; color: #ef4444; }
         }
       }
 
@@ -608,9 +756,14 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
   private map!: Map;
 
   // Base Layers
-  private osmLayer!: TileLayer<OSM>;
-  private satelliteLayer!: TileLayer<XYZ>;
-  private darkLayer!: TileLayer<XYZ>;
+  /** One tile layer per basemap used so far; only the active one is visible. */
+  private baseLayers = new globalThis.Map<string, TileLayer<XYZ>>();
+  private hillshadeLayer!: TileLayer<XYZ>;
+  basemapMenuOpen = false;
+  // Zoomed out (zoom ≤ CLUSTER_MAX_ZOOM), point markers merge into numbered clusters.
+  private clusterSource!: Cluster;
+  private clusterLayer!: VectorLayer<Cluster>;
+  private clusterStyles = new globalThis.Map<string, Style>();
 
   // Vector Layers
   private tacticalGraphicsSource = new VectorSource();
@@ -624,24 +777,32 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private graticuleLayer!: Graticule;
 
+  // MGRS grid (rebuilt for the visible area after every move) and range rings.
+  private mgrsSource = new VectorSource();
+  private mgrsLayer!: VectorLayer<VectorSource>;
+  private ringsSource = new VectorSource();
+  private ringsLayer!: VectorLayer<VectorSource>;
+
+  // Terrain analysis results (line of sight, viewshed) and the profile hover dot.
+  private analysisSource = new VectorSource();
+  private analysisLayer!: VectorLayer<VectorSource>;
+  private hoverFeature = new Feature();
+
+  // Simulation playback: unit point features (moved in place, no re-render)
+  // and the solid "distance covered" trail drawn over each dashed roadmap.
+  private unitFeatures = new globalThis.Map<string, Feature>();
+  private trailFeatures = new globalThis.Map<string, Feature>();
+  private simProgress = 0;
+
   // Interactions
   private activeDrawInteraction: Draw | null = null;
   private modifyInteraction: Modify | null = null;
 
   // State
-  activeBaseLayer: 'dark' | 'satellite' | 'osm' = 'dark';
   activeTool: DrawingToolType = 'SELECT';
   activeCatalogItem!: CatalogItem;
   selectedMarkerId: string | null = null;
-  displayOptions: GlobalDisplayOptions = {
-    iconSize: 'md',
-    showLabels: true,
-    opacity: 1,
-    showGrid: false,
-    minZoomThreshold: 3,
-    elevationOffset3D: 0,
-    remainVisibleZoomOut3D: true,
-  };
+  displayOptions: GlobalDisplayOptions = { ...DEFAULT_DISPLAY_OPTIONS };
 
   // Hover Tooltip
   hoveredMarker: TacticalMarker | null = null;
@@ -656,10 +817,91 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     private viewportSync: ViewportSyncService,
     private militaryService: MilitaryOperationsService,
     private iconService: TacticalIconService,
-    private cdr: ChangeDetectorRef
-  ) {}
+    private cdr: ChangeDetectorRef,
+    readonly terrain: TerrainAnalysisService,
+    private snapshots: MapSnapshotService,
+    readonly layers: LayerManagerService
+  ) {
+    // Mark the spot under the mouse on the elevation profile chart.
+    effect(() => {
+      const p = this.terrain.hover();
+      this.hoverFeature.setGeometry(p ? new Point(fromLonLat([p.lon, p.lat])) : undefined);
+    });
+    // Basemap and overlays follow the shared layer state.
+    effect(() => {
+      const basemap = this.layers.basemap();
+      const opacity = this.layers.basemapOpacity();
+      const overlays = this.layers.overlays();
+      if (this.map) this.applyLayers(basemap, opacity, overlays);
+    });
+  }
+
+  /** Shows the chosen basemap (creating its layer on first use) and applies the overlays. */
+  private applyLayers(basemap: BasemapDef, opacity: number, overlays: Record<OverlayId, OverlayState>): void {
+    let layer = this.baseLayers.get(basemap.id);
+    if (!layer || layer.get('url') !== basemap.url2d) {
+      if (layer) this.map.removeLayer(layer);
+      layer = new TileLayer({
+        source: new XYZ({
+          url: basemap.url2d,
+          attributions: basemap.attribution,
+          minZoom: basemap.minZoom,
+          maxZoom: basemap.maxZoom,
+          // CORS-enabled tiles keep the canvas exportable (briefing map image).
+          crossOrigin: 'anonymous',
+        }),
+        extent: basemap.bounds ? transformExtent(basemap.bounds, 'EPSG:4326', 'EPSG:3857') : undefined,
+        zIndex: 0,
+      });
+      layer.set('url', basemap.url2d);
+      this.baseLayers.set(basemap.id, layer);
+      this.map.getLayers().insertAt(0, layer);
+    }
+    // Drop layers of offline maps that were removed.
+    const known = new Set(this.layers.basemaps().map((b) => b.id));
+    for (const [id, l] of this.baseLayers) {
+      if (!known.has(id)) {
+        this.map.removeLayer(l);
+        this.baseLayers.delete(id);
+      }
+    }
+    for (const [id, l] of this.baseLayers) {
+      l.setVisible(id === basemap.id);
+      l.setOpacity(opacity);
+    }
+    // Hillshade blends with the map below instead of covering it: the dark
+    // relief is screened over dark maps, the light one multiplied over the rest.
+    const shadeUrl = basemap.dark ? HILLSHADE_URL : HILLSHADE_LIGHT_URL;
+    const shade = this.hillshadeLayer.getSource()!;
+    if (shade.getUrls()?.[0] !== shadeUrl) shade.setUrl(shadeUrl);
+    this.mapContainer.nativeElement.style.setProperty('--hillshade-blend', basemap.dark ? 'screen' : 'multiply');
+    this.hillshadeLayer.setVisible(overlays.hillshade.visible);
+    this.hillshadeLayer.setOpacity(overlays.hillshade.opacity);
+    this.ringsLayer.setVisible(overlays.rangeRings.visible);
+    this.ringsLayer.setOpacity(overlays.rangeRings.opacity);
+    this.analysisLayer.setVisible(overlays.analysis.visible);
+    this.analysisLayer.setOpacity(overlays.analysis.opacity);
+  }
+
+  async addOfflineMap(kind: 'mbtiles' | 'folder'): Promise<void> {
+    this.basemapMenuOpen = false;
+    try {
+      const source = await this.layers.addOffline(kind);
+      if (!source) return;
+      this.showNotification(`Offline map "${source.name}" added (zoom ${source.minZoom}–${source.maxZoom})`);
+      if (source.bounds) {
+        const [w, s, e, n] = source.bounds;
+        this.map.getView().fit(transformExtent([w, s, e, n], 'EPSG:4326', 'EPSG:3857'), { duration: 600, maxZoom: source.maxZoom });
+      }
+    } catch (err) {
+      this.showNotification(`Could not add offline map: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   ngOnInit(): void {
+    // The route can open this view directly (reload, link), not only the 2D/3D switch.
+    if (this.viewportSync.snapshot.activeEngine !== '2d') this.viewportSync.switchEngine('2d');
+
     // Listen to active tool changes
     this.militaryService.activeTool$
       .pipe(takeUntil(this.destroy$))
@@ -692,11 +934,10 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       .pipe(takeUntil(this.destroy$))
       .subscribe((opts) => {
         this.displayOptions = opts;
-        if (this.graticuleLayer) {
-          this.graticuleLayer.setVisible(opts.showGrid);
-        }
+        this.refreshGrid();
         if (this.markersLayer) {
           this.markersLayer.setOpacity(opts.opacity);
+          this.applyClustering();
         }
         this.markersSource.changed();
         this.tacticalGraphicsSource.changed();
@@ -709,6 +950,27 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       .subscribe((markers) => {
         this.renderMarkers(markers);
       });
+
+    // Fly requests from the shell (Center button, etc.)
+    this.viewportSync.flyTo$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(({ lat, lon, zoom }) => {
+        if (!this.map) return;
+        this.map.getView().animate({
+          center: fromLonLat([lon, lat]),
+          ...(zoom !== undefined ? { zoom } : {}),
+          duration: 600,
+        });
+      });
+
+    // Move units along their roadmaps as the mission clock advances
+    this.militaryService.simulationProgress$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((progress) => {
+        this.simProgress = progress;
+        this.updateModifyActive();
+        this.applySimulation();
+      });
   }
 
   ngAfterViewInit(): void {
@@ -718,6 +980,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
   ngOnDestroy(): void {
     this.destroy$.next();
     this.destroy$.complete();
+    this.unregisterSnapshot?.();
     if (this.notificationTimer) clearTimeout(this.notificationTimer);
     if (this.map) {
       this.map.setTarget(undefined);
@@ -726,27 +989,17 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
   // ── OpenLayers Map Initialization ─────────────────────────────────────────
   private initMap(): void {
-    // 1. Base Tile Layers
-    this.darkLayer = new TileLayer({
+    // 1. Basemaps are added by applyLayers(); hillshade sits just above them.
+    this.hillshadeLayer = new TileLayer({
       source: new XYZ({
-        url: CARTO_CONFIG.rasterDarkUrl,
-        attributions: '© OpenStreetMap, © CARTO',
-        maxZoom: 19,
+        url: HILLSHADE_URL,
+        attributions: 'Hillshade © Esri',
+        maxZoom: 16,
+        crossOrigin: 'anonymous',
       }),
-      visible: true,
-    });
-
-    this.satelliteLayer = new TileLayer({
-      source: new XYZ({
-        url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        attributions: '© Esri World Imagery',
-        maxZoom: 19,
-      }),
-      visible: false,
-    });
-
-    this.osmLayer = new TileLayer({
-      source: new OSM(),
+      // Own canvas, so CSS can blend it with the basemap (see --hillshade-blend).
+      className: 'ol-layer ol-hillshade',
+      zIndex: 1,
       visible: false,
     });
 
@@ -760,12 +1013,35 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       showLabels: true,
       wrapX: false,
       visible: this.displayOptions.showGrid,
+      zIndex: 4,
+    });
+
+    this.mgrsLayer = new VectorLayer({
+      source: this.mgrsSource,
+      style: (feature) => mgrsGridStyle(feature as Feature),
+      zIndex: 5,
+      visible: false,
+      updateWhileInteracting: false,
+    });
+
+    this.analysisLayer = new VectorLayer({
+      source: this.analysisSource,
+      style: (feature) => analysisStyle(feature as Feature),
+      zIndex: 30,
+    });
+    this.analysisSource.addFeature(this.hoverFeature);
+    this.hoverFeature.set('kind', 'hover');
+
+    this.ringsLayer = new VectorLayer({
+      source: this.ringsSource,
+      style: (feature, resolution) => this.rangeRingStyle(feature as Feature, resolution),
+      zIndex: 12,
     });
 
     // 3. Tactical Graphics Layer (Lines, Polygons, Circles)
     this.tacticalGraphicsLayer = new VectorLayer({
       source: this.tacticalGraphicsSource,
-      style: (feature) => this.tacticalGraphicStyleFunction(feature as Feature),
+      style: (feature, resolution) => this.tacticalGraphicStyleFunction(feature as Feature, resolution),
       zIndex: 15,
     });
 
@@ -777,33 +1053,43 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       opacity: this.displayOptions.opacity,
     });
 
-    // 5. Measure Layer
+    this.clusterSource = new Cluster({ source: this.markersSource, distance: 48, minDistance: 18 });
+    this.clusterLayer = new VectorLayer({
+      source: this.clusterSource,
+      style: (feature) => this.clusterStyle(feature as Feature),
+      zIndex: 25,
+      maxZoom: CLUSTER_MAX_ZOOM,
+    });
+
+    // 5. Measure Layer: each leg labelled with its range and grid bearing
     this.measureLayer = new VectorLayer({
       source: this.measureSource,
-      style: new Style({
-        fill: new Fill({ color: 'rgba(0, 212, 255, 0.2)' }),
-        stroke: new Stroke({ color: '#00d4ff', width: 2, lineDash: [8, 4] }),
-      }),
+      style: (feature) => this.measureStyle(feature as Feature),
       zIndex: 35,
     });
 
-    // Default center near tactical operations area
-    const initialCenter = fromLonLat([24.21, 56.95]);
+    // Open where the last view (2D or 3D) left off
+    const cam = this.viewportSync.snapshot.camera;
+    const initialCenter = fromLonLat([cam.center.lon, cam.center.lat]);
 
     this.map = new Map({
       target: this.mapContainer.nativeElement,
       layers: [
-        this.darkLayer,
-        this.satelliteLayer,
-        this.osmLayer,
+        this.hillshadeLayer,
         this.graticuleLayer,
+        this.mgrsLayer,
+        this.ringsLayer,
+        this.analysisLayer,
         this.tacticalGraphicsLayer,
         this.markersLayer,
+        this.clusterLayer,
         this.measureLayer,
       ],
       view: new View({
         center: initialCenter,
-        zoom: 13,
+        zoom: cam.zoom ?? 13,
+        // OL rotation is the inverse of a compass heading
+        rotation: (-(cam.heading ?? 0) * Math.PI) / 180,
         maxZoom: 19,
         minZoom: 3,
       }),
@@ -828,16 +1114,21 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
                 geometry: { type: 'Point', coordinates: coords },
                 lastUpdated: new Date().toISOString(),
               },
-              `Moved to coordinates [${coords[1].toFixed(5)}, ${coords[0].toFixed(5)}]`
+              `Moved to ${toMgrs(coords[1], coords[0], 5, true) ?? `${coords[1].toFixed(5)}, ${coords[0].toFixed(5)}`}`
             );
           }
         }
       });
     });
     this.map.addInteraction(this.modifyInteraction);
+    this.updateModifyActive();
+
+    // Cursor position for the status bar readout
+    this.mapContainer.nativeElement.addEventListener('mouseleave', () => this.viewportSync.setCursor(null));
 
     // Sync Viewport state to ViewportSyncService
     this.map.on('moveend', () => {
+      this.refreshGrid();
       const view = this.map.getView();
       const centerCoord = view.getCenter();
       if (centerCoord) {
@@ -845,13 +1136,15 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         this.viewportSync.updateFrom2D({
           center: { lon: lonLat[0], lat: lonLat[1] },
           zoom: view.getZoom() ?? 10,
-          heading: view.getRotation() ?? 0,
+          heading: (-(view.getRotation() ?? 0) * 180) / Math.PI,
         });
       }
     });
 
     // Pointer move listener for hover tooltip
     this.map.on('pointermove', (evt) => {
+      const [lon, lat] = toLonLat(evt.coordinate);
+      this.viewportSync.setCursor({ lat, lon });
       if (evt.dragging) {
         this.hoveredMarker = null;
         this.cdr.markForCheck();
@@ -859,7 +1152,16 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       }
 
       const pixel = this.map.getEventPixel(evt.originalEvent);
-      const feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+      let feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+      const members = feature?.get('features') as Feature[] | undefined;
+      if (members && members.length > 1) {
+        // A cluster: no tooltip, but show it can be clicked to zoom in.
+        this.hoveredMarker = null;
+        this.mapContainer.nativeElement.style.cursor = 'zoom-in';
+        this.cdr.markForCheck();
+        return;
+      }
+      if (members) feature = members[0];
 
       if (feature) {
         const featId = feature.getId() as string;
@@ -907,7 +1209,13 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
       if (this.activeTool === 'SELECT') {
         const pixel = this.map.getEventPixel(evt.originalEvent);
-        const feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+        let feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+        const members = feature?.get('features') as Feature[] | undefined;
+        if (members && members.length > 1) {
+          this.zoomToCluster(members);
+          return;
+        }
+        if (members) feature = members[0];
 
         if (feature) {
           const featId = feature.getId() as string;
@@ -929,6 +1237,106 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
     // Initial render
     this.renderMarkers(this.militaryService.currentMarkers);
+    this.applyLayers(this.layers.basemap(), this.layers.basemapOpacity(), this.layers.overlays());
+    this.applyClustering();
+    this.unregisterSnapshot = this.snapshots.register(() => this.captureSnapshot());
+  }
+
+  private unregisterSnapshot?: () => void;
+
+  /** The map as a PNG: every layer canvas composited, as OpenLayers' export example does. */
+  private captureSnapshot(): Promise<MapSnapshot | null> {
+    return new Promise((resolve) => {
+      this.map.once('rendercomplete', () => {
+        const size = this.map.getSize();
+        if (!size) return resolve(null);
+        const ratio = window.devicePixelRatio || 1;
+        const out = document.createElement('canvas');
+        out.width = Math.round(size[0] * ratio);
+        out.height = Math.round(size[1] * ratio);
+        const ctx = out.getContext('2d')!;
+        ctx.fillStyle = '#0d1117';
+        ctx.fillRect(0, 0, out.width, out.height);
+        this.map.getViewport()?.querySelectorAll<HTMLCanvasElement>('.ol-layer canvas, canvas.ol-layer').forEach((canvas) => {
+          if (!canvas.width) return;
+          const parent = canvas.parentElement as HTMLElement | null;
+          const blend = parent ? getComputedStyle(parent).mixBlendMode : 'normal';
+          ctx.globalCompositeOperation = blend && blend !== 'normal' ? (blend as GlobalCompositeOperation) : 'source-over';
+          const opacity = parent?.style.opacity || canvas.style.opacity;
+          ctx.globalAlpha = opacity === '' || opacity === undefined ? 1 : Number(opacity);
+          const m = canvas.style.transform.match(/^matrix\(([^(]*)\)$/);
+          const matrix = m
+            ? m[1].split(',').map(Number)
+            : [parseFloat(canvas.style.width) / canvas.width, 0, 0, parseFloat(canvas.style.height) / canvas.height, 0, 0];
+          ctx.setTransform(matrix[0] * ratio, matrix[1], matrix[2], matrix[3] * ratio, matrix[4] * ratio, matrix[5] * ratio);
+          ctx.drawImage(canvas, 0, 0);
+        });
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        try {
+          resolve({ image: out.toDataURL('image/png'), engine: '2d' });
+        } catch {
+          resolve(null);
+        }
+      });
+      this.map.renderSync();
+    });
+  }
+
+  // ── Clustering ─────────────────────────────────────────────────────────────
+  /** Clusters replace the point markers at low zoom when the option is on. */
+  private applyClustering(): void {
+    if (!this.clusterLayer) return;
+    const on = this.displayOptions.clusterMarkers;
+    this.clusterLayer.setVisible(on);
+    this.clusterLayer.setOpacity(this.displayOptions.opacity);
+    // minZoom is exclusive and maxZoom inclusive, so exactly one of the two shows.
+    this.markersLayer.setMinZoom(on ? CLUSTER_MAX_ZOOM : -Infinity);
+  }
+
+  private zoomToCluster(members: Feature[]): void {
+    const extent = boundingExtent(members.map((f) => (f.getGeometry() as Point).getCoordinates()));
+    this.map.getView().fit(extent, {
+      padding: [90, 90, 90, 90],
+      duration: 450,
+      // Far enough in to split the cluster into markers.
+      minResolution: this.map.getView().getResolutionForZoom(CLUSTER_MAX_ZOOM + 3),
+    });
+  }
+
+  private clusterStyle(feature: Feature): Style | Style[] {
+    const members = (feature.get('features') as Feature[]) ?? [];
+    if (members.length === 1) return this.markerStyleFunction(members[0]);
+    const counts = new globalThis.Map<string, number>();
+    for (const f of members) {
+      const faction = (f.get('markerData') as TacticalMarker | undefined)?.faction ?? 'NEUTRAL';
+      counts.set(faction, (counts.get(faction) ?? 0) + 1);
+    }
+    const [top] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    const color = FACTION_CONFIG[top as keyof typeof FACTION_CONFIG]?.color ?? '#9ca3af';
+    const mixed = counts.size > 1;
+    const key = `${color}|${members.length}|${mixed}`;
+    let style = this.clusterStyles.get(key);
+    if (!style) {
+      const radius = 13 + Math.min(12, Math.log2(members.length) * 3);
+      style = new Style({
+        image: new CircleStyle({
+          radius,
+          fill: new Fill({ color: hexToRgba(color, 0.28) }),
+          // A dashed ring says the cluster mixes factions (the colour is the largest one).
+          stroke: new Stroke({ color, width: 2, lineDash: mixed ? [5, 3] : undefined }),
+        }),
+        text: new Text({
+          text: String(members.length),
+          font: '700 12px Inter, "Segoe UI", sans-serif',
+          fill: new Fill({ color: '#e6edf3' }),
+          stroke: new Stroke({ color: '#0d1117', width: 3 }),
+        }),
+      });
+      this.clusterStyles.set(key, style);
+    }
+    return style;
   }
 
   // ── Render Tactical Markers to Vector Sources ──────────────────────────────
@@ -937,9 +1345,16 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
     this.tacticalGraphicsSource.clear();
     this.markersSource.clear();
+    this.ringsSource.clear();
+    this.unitFeatures.clear();
+    this.trailFeatures.clear();
 
     for (const m of markers) {
       if (!m.visible) continue;
+
+      if (m.display?.rangeRings?.length && (m.geometry.type === 'Point' || m.geometry.type === 'Circle')) {
+        this.addRangeRings(m, m.geometry.coordinates);
+      }
 
       if (m.geometry.type === 'Point') {
         const olGeom = new Point(fromLonLat(m.geometry.coordinates));
@@ -947,6 +1362,9 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         olFeature.setId(m.id);
         olFeature.set('markerData', m);
         this.markersSource.addFeature(olFeature);
+        if (hasPlayableRoadmap(m)) {
+          this.unitFeatures.set(m.id, olFeature);
+        }
 
         // ── Render Unit Movement Roadmap (if unit has planned waypoints) ──
         if (m.movementPlan?.enabled && m.movementPlan.waypoints && m.movementPlan.waypoints.length > 0) {
@@ -998,10 +1416,66 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         this.tacticalGraphicsSource.addFeature(olFeature);
       }
     }
+
+    // Re-rendering resets geometries to start positions; restore sim state.
+    this.applySimulation();
+  }
+
+  // ── Simulation Playback ────────────────────────────────────────────────────
+  /** Puts every unit with a roadmap where it is at the current mission time. */
+  private applySimulation(): void {
+    if (!this.markersSource) return;
+    const elapsed = this.simProgress * this.militaryService.simulationTotalMinutes;
+
+    for (const [id, feature] of this.unitFeatures) {
+      const m = feature.get('markerData') as TacticalMarker;
+      const origin = getMarkerOrigin(m);
+      if (!origin || !m.movementPlan) continue;
+
+      const sim = simulatePosition(origin, m.movementPlan, elapsed);
+      (feature.getGeometry() as Point).setCoordinates(fromLonLat(sim.coordinates));
+
+      let trail = this.trailFeatures.get(id);
+      if (sim.traveledPath.length < 2) {
+        if (trail) {
+          this.tacticalGraphicsSource.removeFeature(trail);
+          this.trailFeatures.delete(id);
+        }
+        continue;
+      }
+      const coords = sim.traveledPath.map((c) => fromLonLat(c));
+      if (trail) {
+        (trail.getGeometry() as LineString).setCoordinates(coords);
+      } else {
+        trail = new Feature({ geometry: new LineString(coords) });
+        trail.setId(`${id}_trail`);
+        trail.set('isTrail', true);
+        trail.set('markerData', m);
+        trail.set('parentMarkerId', id);
+        this.tacticalGraphicsSource.addFeature(trail);
+        this.trailFeatures.set(id, trail);
+      }
+    }
+  }
+
+  /** Dragging is only allowed at T+0, so a drag never stores a mid-route position. */
+  private updateModifyActive(): void {
+    this.modifyInteraction?.setActive(this.activeTool === 'SELECT' && this.simProgress === 0);
   }
 
   // ── Tactical Graphic (Line, Polygon, Circle, Movement Roadmap) Styling ─────
-  private tacticalGraphicStyleFunction(feature: Feature): Style | Style[] {
+  private tacticalGraphicStyleFunction(feature: Feature, resolution = 0): Style | Style[] {
+    // Zoomed out, route and waypoint names would pile up: keep them for the selected unit only.
+    const routeLabels = resolution < ROUTE_LABEL_MAX_RESOLUTION;
+    // 0. Simulation trail: solid line over the part of the roadmap already covered
+    if (feature.get('isTrail')) {
+      const parent = feature.get('markerData') as TacticalMarker;
+      const color = FACTION_CONFIG[parent?.faction || 'NEUTRAL'].color;
+      return new Style({
+        stroke: new Stroke({ color, width: parent?.id === this.selectedMarkerId ? 5 : 4 }),
+      });
+    }
+
     // 1. Movement Roadmap Polyline Styling
     if (feature.get('isRoadmap')) {
       const parentMarker = feature.get('markerData') as TacticalMarker;
@@ -1027,7 +1501,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
             width: isParentSelected ? 4 : 2.5,
             lineDash: [8, 5],
           }),
-          text: new Text({
+          text: !routeLabels && !isParentSelected ? undefined : new Text({
             text: `▶ ${parentMarker?.name} ROADMAP (${totalKm} km • ~${estMin}m)`,
             font: 'bold 10px "Inter", monospace',
             fill: new Fill({ color: '#ffffff' }),
@@ -1065,7 +1539,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
             offsetY: 0,
           }),
         }),
-        new Style({
+        ...(!routeLabels && !isParentSelected ? [] : [new Style({
           text: new Text({
             text: `${wpName}`,
             font: 'bold 9px "Inter", sans-serif',
@@ -1073,7 +1547,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
             stroke: new Stroke({ color: '#0d1117', width: 3 }),
             offsetY: isParentSelected ? 18 : 14,
           }),
-        }),
+        })]),
       ];
     }
 
@@ -1151,13 +1625,12 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     const sizeMap = { sm: 28, md: 38, lg: 48 };
     const effectiveSize = sizeMap[this.displayOptions.iconSize] || 38;
 
-    const iconDataUrl = this.iconService.generateMarkerDataUrl({
-      symbolIcon: data.symbolIcon,
-      faction: data.faction,
-      verification: data.verification,
-      size: effectiveSize,
+    const symbol = this.iconService.getMarkerSymbol(
+      data,
+      effectiveSize,
       isSelected,
-    });
+      this.displayOptions.symbology
+    );
 
     const styles: Style[] = [];
 
@@ -1166,7 +1639,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       styles.push(
         new Style({
           image: new CircleStyle({
-            radius: effectiveSize / 2 + 7,
+            radius: Math.max(symbol.width, symbol.height) / 2 + 7,
             stroke: new Stroke({
               color: '#ffffff',
               width: 2.5,
@@ -1180,15 +1653,15 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     styles.push(
       new Style({
         image: new Icon({
-          src: iconDataUrl,
-          anchor: [0.5, 0.5],
-          anchorXUnits: 'fraction',
-          anchorYUnits: 'fraction',
+          src: symbol.url,
+          anchor: [symbol.anchorX, symbol.anchorY],
+          anchorXUnits: 'pixels',
+          anchorYUnits: 'pixels',
         }),
         text: this.displayOptions.showLabels && (data.display?.showLabel !== false)
           ? new Text({
               text: data.name,
-              offsetY: effectiveSize / 2 + 10,
+              offsetY: symbol.height - symbol.anchorY + 10,
               font: 'bold 11px "Inter", sans-serif',
               fill: new Fill({ color: '#ffffff' }),
               stroke: new Stroke({ color: '#080c12', width: 3.5 }),
@@ -1198,6 +1671,186 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     );
 
     return styles;
+  }
+
+  // ── MGRS grid ─────────────────────────────────────────────────────────────
+  /** Shows the lat/lon graticule or the MGRS grid, rebuilding MGRS lines for the view. */
+  private refreshGrid(): void {
+    if (!this.map || !this.graticuleLayer) return;
+    const { showGrid, gridStyle } = this.displayOptions;
+    this.graticuleLayer.setVisible(showGrid && gridStyle === 'LATLON');
+    const mgrs = showGrid && gridStyle === 'MGRS';
+    this.mgrsLayer.setVisible(mgrs);
+    if (!mgrs) {
+      this.mgrsSource.clear();
+      return;
+    }
+    const size = this.map.getSize();
+    if (!size) return;
+    const [w, s, e, n] = transformExtent(this.map.getView().calculateExtent(size), 'EPSG:3857', 'EPSG:4326');
+    const midLat = (Math.max(s, -85) + Math.min(n, 85)) / 2;
+    const width = calculateDistanceMeters([w, midLat], [Math.min(e, w + 180), midLat]);
+    this.mgrsSource.clear();
+    this.mgrsSource.addFeatures(buildMgrsGrid(Math.max(w, -180), s, Math.min(e, 180), n, width));
+  }
+
+  // ── Range rings ───────────────────────────────────────────────────────────
+  private addRangeRings(m: TacticalMarker, center: [number, number]): void {
+    const color = FACTION_CONFIG[m.faction]?.color ?? '#00d4ff';
+    for (const radius of m.display.rangeRings ?? []) {
+      if (!(radius > 0)) continue;
+      const ring = circular(center, radius, 96);
+      ring.transform('EPSG:4326', 'EPSG:3857');
+      const f = new Feature({ geometry: ring });
+      f.set('ringColor', color);
+      f.set('ringLabel', formatDistance(radius));
+      f.set('radius', radius);
+      f.set('parentMarkerId', m.id);
+      this.ringsSource.addFeature(f);
+    }
+  }
+
+  private rangeRingStyle(feature: Feature, resolution: number): Style[] {
+    // Rings smaller than a few pixels only clutter a zoomed-out map.
+    if (feature.get('radius') / resolution < 10) return [];
+    const color = feature.get('ringColor') as string;
+    const selected = feature.get('parentMarkerId') === this.selectedMarkerId;
+    const ring = feature.getGeometry() as Polygon;
+    const top = ring.getCoordinates()[0].reduce((best, c) => (c[1] > best[1] ? c : best));
+    return [
+      new Style({
+        stroke: new Stroke({ color: hexToRgba(color, selected ? 0.9 : 0.55), width: selected ? 2 : 1.4, lineDash: [10, 6] }),
+        fill: new Fill({ color: hexToRgba(color, selected ? 0.06 : 0.025) }),
+      }),
+      new Style({
+        geometry: new Point(top),
+        text: new Text({
+          text: feature.get('ringLabel'),
+          font: '600 10px "Roboto Mono", monospace',
+          fill: new Fill({ color: hexToRgba(color, 0.95) }),
+          stroke: new Stroke({ color: 'rgba(8,12,18,0.9)', width: 3 }),
+          offsetY: -8,
+        }),
+      }),
+    ];
+  }
+
+  // ── Measure (range & bearing) ─────────────────────────────────────────────
+  private measureStyle(feature: Feature, sketch = false): Style[] {
+    const geom = feature.getGeometry();
+    if (geom instanceof Point) {
+      return sketch
+        ? [new Style({ image: new CircleStyle({ radius: 4, fill: new Fill({ color: '#00d4ff' }), stroke: new Stroke({ color: '#080c12', width: 1.5 }) }) })]
+        : [];
+    }
+    if (!(geom instanceof LineString)) return [];
+    const pts = geom.getCoordinates().map((c) => toLonLat(c) as [number, number]);
+    const styles: Style[] = [
+      new Style({ stroke: new Stroke({ color: 'rgba(8,12,18,0.85)', width: 5 }) }),
+      new Style({ stroke: new Stroke({ color: '#00d4ff', width: 2, lineDash: [8, 4] }) }),
+    ];
+    const labelText = (text: string, at: number[], offsetY = -12) =>
+      new Style({
+        geometry: new Point(at),
+        text: new Text({
+          text,
+          font: '600 11px "Roboto Mono", monospace',
+          fill: new Fill({ color: '#e6edf3' }),
+          backgroundFill: new Fill({ color: 'rgba(8,12,18,0.85)' }),
+          backgroundStroke: new Stroke({ color: 'rgba(0,212,255,0.6)', width: 1 }),
+          padding: [2, 5, 2, 5],
+          offsetY,
+        }),
+      });
+    const coords = geom.getCoordinates();
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const d = calculateDistanceMeters(pts[i - 1], pts[i]);
+      if (d < 0.5) continue;
+      total += d;
+      const mid = [(coords[i - 1][0] + coords[i][0]) / 2, (coords[i - 1][1] + coords[i][1]) / 2];
+      styles.push(labelText(`${formatDistance(d)} · ${formatBearing(bearingDegrees(pts[i - 1], pts[i]))}`, mid));
+    }
+    if (pts.length > 2 && total > 0) {
+      styles.push(labelText(`Σ ${formatDistance(total)}`, coords[coords.length - 1], 16));
+    }
+    return styles;
+  }
+
+  // ── Terrain analysis ──────────────────────────────────────────────────────
+  clampRadius(v: number): number {
+    return Math.max(200, Math.min(20000, Number.isFinite(v) ? v : 3000));
+  }
+
+  clearAnalysis(): void {
+    this.analysisSource.clear();
+    this.analysisSource.addFeature(this.hoverFeature);
+    this.terrain.closeProfile();
+  }
+
+  private analysisPoint(at: [number, number], kind: string, label?: string): Feature {
+    const f = new Feature({ geometry: new Point(fromLonLat(at)) });
+    f.set('kind', kind);
+    if (label) f.set('label', label);
+    return f;
+  }
+
+  private async runLineOfSight(observer: [number, number], target: [number, number]): Promise<void> {
+    this.clearAnalysis();
+    this.analysisSource.addFeatures([
+      this.analysisPoint(observer, 'observer', `Eye ${this.terrain.observerHeight()} m`),
+      this.analysisPoint(target, 'target', `Target ${this.terrain.targetHeight()} m`),
+    ]);
+    this.showNotification('Checking line of sight…');
+    const los = await this.terrain.lineOfSight(observer, target);
+    if (!los) {
+      this.showNotification('Line of sight needs elevation data: could not load terrain tiles');
+      return;
+    }
+    // Ground along the line: green where the observer can see it, red where hidden.
+    const pts = los.points;
+    let start = 0;
+    for (let i = 1; i <= pts.length; i++) {
+      if (i === pts.length || los.groundVisible[i] !== los.groundVisible[start]) {
+        const run = pts.slice(Math.max(0, start - 1), i).map((p) => fromLonLat([p.lon, p.lat]));
+        if (run.length > 1) {
+          const f = new Feature({ geometry: new LineString(run) });
+          f.set('kind', los.groundVisible[start] ? 'los-seen' : 'los-hidden');
+          this.analysisSource.addFeature(f);
+        }
+        start = i;
+      }
+    }
+    const range = formatDistance(pts[pts.length - 1].distance);
+    if (los.maskIndex !== null) {
+      const m = pts[los.maskIndex];
+      this.analysisSource.addFeature(this.analysisPoint([m.lon, m.lat], 'mask', `Masked at ${formatDistance(m.distance)}`));
+      this.showNotification(`Target MASKED: terrain blocks the view at ${formatDistance(m.distance)} (range ${range})`);
+    } else {
+      this.showNotification(`Target VISIBLE at ${range}`);
+    }
+  }
+
+  private async runViewshed(observer: [number, number]): Promise<void> {
+    this.clearAnalysis();
+    const radius = this.terrain.viewshedRadius();
+    const ring = circular(observer, radius, 128);
+    ring.transform('EPSG:4326', 'EPSG:3857');
+    const ringFeature = new Feature({ geometry: ring });
+    ringFeature.set('kind', 'viewshed-ring');
+    this.analysisSource.addFeatures([ringFeature, this.analysisPoint(observer, 'observer', `Eye ${this.terrain.observerHeight()} m`)]);
+    this.showNotification(`Computing viewshed (${formatDistance(radius)})…`);
+    const outcome = await this.terrain.viewshed(observer);
+    if ('error' in outcome) {
+      this.showNotification('Viewshed needs elevation data: could not load terrain tiles');
+      return;
+    }
+    const geom = new MultiPolygon(outcome.polygons);
+    geom.transform('EPSG:4326', 'EPSG:3857');
+    const f = new Feature({ geometry: geom });
+    f.set('kind', 'viewshed');
+    this.analysisSource.addFeature(f);
+    this.showNotification(`Viewshed ${formatDistance(radius)}: ${Math.round(outcome.visibleFraction * 100)}% of the area is visible`);
   }
 
   // ── Tool Interactivity Switching ──────────────────────────────────────────
@@ -1219,9 +1872,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       this.activeDrawInteraction = null;
     }
 
-    if (this.modifyInteraction) {
-      this.modifyInteraction.setActive(tool === 'SELECT');
-    }
+    this.updateModifyActive();
 
     if (tool === 'LINE') {
       this.activeDrawInteraction = new Draw({
@@ -1269,16 +1920,38 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         this.addDrawnPolygon(coords);
       });
       this.map.addInteraction(this.activeDrawInteraction);
+    } else if (tool === 'LOS') {
+      this.activeDrawInteraction = new Draw({ type: 'LineString', maxPoints: 2, style: (f) => this.measureStyle(f as Feature, true) });
+      this.activeDrawInteraction.on('drawend', (evt) => {
+        const pts = (evt.feature.getGeometry() as LineString).getCoordinates().map((c) => toLonLat(c) as [number, number]);
+        if (pts.length === 2) void this.runLineOfSight(pts[0], pts[1]);
+      });
+      this.map.addInteraction(this.activeDrawInteraction);
+    } else if (tool === 'VIEWSHED') {
+      this.activeDrawInteraction = new Draw({ type: 'Point' });
+      this.activeDrawInteraction.on('drawend', (evt) => {
+        const at = toLonLat((evt.feature.getGeometry() as Point).getCoordinates()) as [number, number];
+        void this.runViewshed(at);
+      });
+      this.map.addInteraction(this.activeDrawInteraction);
     } else if (tool === 'MEASURE') {
       this.measureSource.clear();
       this.activeDrawInteraction = new Draw({
         source: this.measureSource,
         type: 'LineString',
+        style: (feature) => this.measureStyle(feature as Feature, true),
       });
+      this.activeDrawInteraction.on('drawstart', () => this.measureSource.clear());
       this.activeDrawInteraction.on('drawend', (evt) => {
         const geom = evt.feature.getGeometry() as LineString;
-        const lengthKm = (getLength(geom) / 1000).toFixed(2);
-        this.showNotification(`Measured Tactical Range: ${lengthKm} km`);
+        const pts = geom.getCoordinates().map((c) => toLonLat(c) as [number, number]);
+        const total = measuredLength(pts);
+        const first = pts.length > 1 ? bearingDegrees(pts[0], pts[pts.length - 1]) : 0;
+        this.showNotification(
+          pts.length > 2
+            ? `Route ${formatDistance(total)} · start→end ${formatBearing(first)}`
+            : `Range ${formatDistance(total)} · Bearing ${formatBearing(first)}`
+        );
       });
       this.map.addInteraction(this.activeDrawInteraction);
     }
@@ -1497,11 +2170,9 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     this.map.getView().fit(extent, { padding: [60, 60, 60, 60], duration: 500, maxZoom: 16 });
   }
 
-  setBaseLayer(type: 'dark' | 'satellite' | 'osm'): void {
-    this.activeBaseLayer = type;
-    this.darkLayer.setVisible(type === 'dark');
-    this.satelliteLayer.setVisible(type === 'satellite');
-    this.osmLayer.setVisible(type === 'osm');
+  setBaseLayer(id: string): void {
+    this.basemapMenuOpen = false;
+    this.layers.setBasemap(id);
   }
 
   showNotification(msg: string): void {
@@ -1538,4 +2209,64 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
   getVerifIcon(ver: VerificationStatus): string {
     return VERIFICATION_CONFIG[ver]?.icon || '';
   }
+}
+
+function measuredLength(pts: [number, number][]): number {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += calculateDistanceMeters(pts[i - 1], pts[i]);
+  return total;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const h = hex.replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.slice(0, 6);
+  const v = parseInt(full, 16);
+  return `rgba(${(v >> 16) & 255}, ${(v >> 8) & 255}, ${v & 255}, ${alpha})`;
+}
+
+const HALO = new Stroke({ color: 'rgba(8, 12, 18, 0.9)', width: 3 });
+const ANALYSIS_STYLES: Record<string, Style[]> = {
+  'los-seen': [
+    new Style({ stroke: new Stroke({ color: 'rgba(8,12,18,0.85)', width: 6 }) }),
+    new Style({ stroke: new Stroke({ color: '#22c55e', width: 3.5 }) }),
+  ],
+  'los-hidden': [
+    new Style({ stroke: new Stroke({ color: 'rgba(8,12,18,0.85)', width: 6 }) }),
+    new Style({ stroke: new Stroke({ color: '#ef4444', width: 3.5 }) }),
+  ],
+  viewshed: [new Style({ fill: new Fill({ color: 'rgba(34, 197, 94, 0.32)' }) })],
+  'viewshed-ring': [
+    new Style({
+      stroke: new Stroke({ color: 'rgba(34, 197, 94, 0.9)', width: 1.6, lineDash: [8, 5] }),
+      fill: new Fill({ color: 'rgba(239, 68, 68, 0.08)' }),
+    }),
+  ],
+  hover: [
+    new Style({
+      image: new CircleStyle({ radius: 6, fill: new Fill({ color: '#00d4ff' }), stroke: new Stroke({ color: '#ffffff', width: 2 }) }),
+    }),
+  ],
+};
+const POINT_COLORS: Record<string, string> = { observer: '#22c55e', target: '#facc15', mask: '#ef4444' };
+
+function analysisStyle(feature: Feature): Style[] {
+  const kind = feature.get('kind') as string;
+  const fixed = ANALYSIS_STYLES[kind];
+  if (fixed) return fixed;
+  const color = POINT_COLORS[kind];
+  if (!color) return [];
+  return [
+    new Style({
+      image: new CircleStyle({ radius: kind === 'mask' ? 6 : 7, fill: new Fill({ color }), stroke: new Stroke({ color: '#080c12', width: 2 }) }),
+      text: feature.get('label')
+        ? new Text({
+            text: feature.get('label'),
+            font: '600 11px "Inter", sans-serif',
+            fill: new Fill({ color }),
+            stroke: HALO,
+            offsetY: -16,
+          })
+        : undefined,
+    }),
+  ];
 }

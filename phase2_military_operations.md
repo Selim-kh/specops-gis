@@ -1,74 +1,207 @@
-# Special Operations Mission Planning Platform (SPECOPS GIS — Direct Action)
+# SPECOPS GIS — Direct Action Mission Planner: Feature Guide
 
-![SPECOPS GIS Direct Action Interface](file:///C:/Users/khald/.gemini/antigravity-ide/brain/011bcf8e-73e4-41e7-8de4-e571e1c252c8/specops_gis_interface_1792077507044.jpg)
-
-## Mission Planning Overview
-
-The platform has been customized for **Special Operations Forces (SOF)** and **Direct Action** mission planning. It allows planning covert operations from initial infiltration, through target breach and threat suppression, to emergency exfiltration.
+A Windows desktop mission-planning GIS with a synchronized 2D map (OpenLayers) and
+3D globe (CesiumJS), packaged with Tauri. This guide describes what the app does
+today. For setup and build commands, see [README.md](README.md).
 
 ---
 
-## Special Operations Tooling & Symbology
+## 1. Marker catalog (7 categories)
 
-### 1. Extraction & Infiltration Points (LZ / PZ / DZ)
-- **Primary EXFIL (Helicopter LZ)**: Glowing neon green landing circle with standard `[H]` helipad badge and extraction chevrons. Displays callsign (e.g., `LZ HAWK`), extraction asset (`2x MH-60M Blackhawk - Night Stalkers`), signal smoke (`Violet Smoke & IR Strobe`), time window (`H+45 min`), and radio frequency (`34.80 MHz VHF`).
-- **Secondary EXFIL (PZ)**: Alternate riverine/water extraction point (`PZ RIVER`) with SOC-R combat boat assets.
-- **Infiltration Point (DZ)**: Covert HALO/HAHO parachute insertion point (`DZ FALCON`) with parachute vector icon.
-- **Objective Rally Point (ORP)**: Pre-assault tactical staging flag (`ORP SHADOW`) for equipment checks and final comms confirmation.
-- **Casualty Collection Point (CCP)**: Tactical combat casualty triage point (`CCP HOPE`) with red cross badge.
+Every object on the map is a `TacticalMarker` (`src/app/core/models/military.model.ts`)
+from one of seven categories. Each has its own sidebar section with a catalog of
+types; click a type, then click the map to place it.
 
-### 2. Escape Routes & Infil Paths
-- **Primary Escape Route (Egress Corridor)**: Bold neon amber dashed line with directional arrows (`>>> PRIMARY ESCAPE ROUTE GOLD >>>`). Designed for rapid tactical disengagement leading to primary LZ.
-- **Emergency E&E Corridor**: Orange tactical escape path (`EMERGENCY E&E PHOENIX`) leading to secondary extraction point.
-- **Stealth Infiltration Route**: Cyan dotted covert approach path (`INFIL VIPER`) routed through terrain depressions to evade thermal and radar detection.
+| Category | Examples |
+|---|---|
+| Units & Personnel | Squad, Team, Individual Unit, Patrol, Specialist Team, Reinforcement Group |
+| Vehicles & Transport | Transport, Utility, Armored, Civilian, Logistics, Emergency, Disabled |
+| Positions & Infrastructure | Checkpoint, Roadblock, Compound, Observation Point, Comms Facility |
+| Hazards & Incidents | Suspected / Confirmed Explosive, UXO, CBRN, Road Obstruction, Fire |
+| Objectives & Areas | Primary / Secondary Objective, AOI, Zone Boundary, Rendezvous, Evacuation |
+| Medical, Civilian & Safety | Aid Point, Medical Facility, Civilian Group, Shelter, Safety Perimeter |
+| Logistics & Support | Supply Point, Repair, Fuel, Power, Comms Equipment, Storage |
 
-### 3. Bombs, IEDs & Demolitions
-- **Roadside IED Hazard**: High-threat red explosive icon with burning fuse and spark. Tracks explosive type (`Command-detonated 152mm HE Artillery Shell IED`), lethal blast radius (`50m`), and active hazard status.
-- **Disarm Toggle**: Operators can click on any bomb/hazard in the Inspector to toggle between `ACTIVE HAZARD` and `DISARMED & SECURED`.
-- **Demolition Target**: Designated breaching charge locations (`Dual C4 M112 Block`) for sabotaging ammo caches or breaching compound gates.
+The catalog holds 164 types. **Find a marker type** (top of the sidebar) searches
+all of them, and the inspector's icon picker can give any marker one of 161 icons in
+8 groups (units, weapons, vehicles, aircraft, maritime, structures, hazards,
+logistics).
 
-### 4. Hot Enemy Zones & Sentries
-- **Hot Enemy Threat Zone**: Translucent glowing red hazard polygon with warning perimeter, indicating enemy overwatch, overlapping fields of fire, and extreme threat status.
-- **Hostile Sentries & Patrols**: Red NATO sentry icons with weapon loadout (e.g., `DShK Heavy Machine Gun Tower`, `AK-103 Sentry Post`).
-- **Hostile Sniper Nest**: Designated Dragunov marksman nest overlooking approach avenues.
+Each marker also has a **faction** (Friendly, Hostile, Unknown, Neutral, Hazard,
+Objective, Medical), a **verification state** (`?` unverified, `!` reported,
+`✓` confirmed, `✕` resolved), an editable description and source, and an
+activity timeline that records every change.
 
-### 5. High-Value Targets (HVT) & Compounds
-- **HVT Target Compound**: Fortified target compound marked with red tactical bullseye crosshair reticle. Displays HVT codename, priority, and intelligence confidence.
-- **Hostage / VIP Location**: Amber shield with person icon marking captive location for personnel recovery operations.
+## 2. Symbology
 
----
+Two modes, switched under **Drawing Tools → Display Options → Symbology** or the
+**View** menu:
 
-## Pre-Loaded Special Operation: "Operation Nightfall"
+- **Tactical** (default): custom SVG icons. Faction is shown by outer shape *and*
+  colour (shield, diamond, square, circle, triangle, star, cross), so status is
+  never colour-only; the verification state is a corner badge.
+- **MIL-STD-2525C**: units and equipment are drawn as NATO symbols with
+  [milsymbol](https://github.com/spatialillusions/milsymbol). The SIDC is built from
+  the marker type (`STANDARD_SIDC_BY_TYPE`), its faction (affiliation), its unit
+  composition (echelon), and its verification (unverified/reported markers get the
+  dashed "anticipated" frame). Hazards, objectives and areas have no 2525C unit
+  symbol, so they keep their tactical icons.
 
-The application opens with a pre-configured scenario:
+## 3. Units, movement roadmaps and simulation
 
-| Codename | Category | Type | Location |
+- **Quick deploy** (subbar): Friendly Squad, Lone Operator, Enemy Squad, Enemy
+  Sentry. Each puts the map in placement mode.
+- **Custom Builder** (subbar): a form for faction, unit type (squad / solo /
+  sniper / sentry), name, callsign, leader, headcount, weapons, movement mode and
+  speed. The unit appears at the centre of the current view.
+- **Roadmaps**: select a unit, click **Plot Roadmap on Map** in the inspector,
+  then click waypoints on the 2D map; double-click or **Done** to finish. Movement
+  mode (Stalk 1.5, Patrol 4, Rush 10, Convoy 30 km/h) sets the route speed.
+  Distances and durations are always recomputed from the coordinates.
+- **Simulation**: **Play** runs every roadmap on one shared mission clock
+  (`T+MM:SS / total`). Units move at their planned speeds, so faster routes
+  finish first; a solid trail shows the distance covered. Use the scrubber to
+  jump, and the speed menu (30×–600× real time) to change pace. Units can only be
+  dragged at T+0.
+
+## 4. 2D map and 3D globe
+
+- **2D**: zoom / north / fit controls, hover cards, drag-and-drop import, and a
+  dock of drawing tools (Select, Point, Line, Freehand, Circle, Polygon, Text,
+  Measure, LOS, Viewshed).
+- **3D**: the same markers, as **3D models** (54 low-poly kinds: tanks, APCs,
+  trucks, helicopters, jets, UAVs, boats, buildings, towers, tents, crates…)
+  painted in the faction colour, or as flat icons (**Display Options → 3D
+  Objects**). Aircraft fly at altitude with a tether to the ground. Routes,
+  extruded threat polygons, blast-zone ellipsoids and LZ rings follow the ground.
+- **3D terrain**: **Display Options → 3D Terrain → Relief** uses real elevation
+  (AWS Terrain Tiles, no key needed) with shaded relief draped on top; **Flat**
+  is a smooth globe.
+- **Camera sync**: switching 2D ↔ 3D keeps the same centre and scale (and the
+  3D tilt and heading). The inspector's **Center** button flies whichever view is
+  open to the selected marker.
+- **Clustering**: at zoom 11 and below, nearby point markers merge into numbered
+  circles in the faction colour (dashed when factions mix). Click one to zoom in.
+  Toggle under **Display Options → Clustering**.
+
+### Layers and basemaps
+
+The **Layers** sidebar section and the basemap button on the 2D map drive both
+views:
+
+- **Basemaps**: Tactical Dark, Satellite, Topographic, Street (OSM), Light, plus
+  any offline maps, with an opacity slider.
+- **Overlays**: MGRS or lat/lon grid, hillshade relief (blended into the map),
+  range rings, terrain-analysis results, each with its own opacity.
+- **Offline maps** (desktop app): **+ MBTiles** or **+ Tile folder** adds a raster
+  MBTiles file or a `<z>/<x>/<y>.png|jpg|webp` folder, for example from QGIS's
+  *Generate XYZ tiles* tool. They are served locally, work without internet, and
+  are remembered between sessions. Vector MBTiles are not supported.
+
+## 5. Coordinates, measuring and terrain
+
+- **Coordinate readout** (top right): the position under the mouse in MGRS (default),
+  UTM, decimal degrees or DMS. Click the format to cycle; the inspector shows the
+  selected marker in the same format, with a Copy button.
+- **Go to** (Ctrl+G): type MGRS (`35V LD 23625 15562`), decimal (`56.95, 24.1`),
+  hemisphere (`56.95N 24.1E`) or DMS, and the map centres there.
+- **MGRS grid** (Ctrl+Shift+G): grid zone lines and labels, then 100 km squares,
+  10 km, 1 km and 100 m lines as you zoom in. **View → Grid** switches to a lat/lon
+  graticule.
+- **Measure**: click points; every leg shows its distance and grid bearing in
+  degrees and NATO mils, with the route total.
+- **Range rings**: in the inspector, pick presets (rifle, MG, ATGM, mortar,
+  sensor) or type radii (`300, 800, 1.5km`). Drawn in 2D and 3D.
+- **Line of sight** (LOS tool): click observer, then target. The ground line turns
+  green where visible and red where masked, with the masking point marked. The
+  elevation profile panel opens with the sight line, heights and ground-seen %.
+  Earth curvature and refraction are included.
+- **Viewshed**: click an observer; the visible area within the set radius is
+  shaded, with the % visible.
+- **Elevation profile**: the inspector's **Profile** button charts any line,
+  route or polygon edge: length, min/max, climb and descent.
+- Observer height, target height and viewshed radius are set in the tool's panel.
+  Elevation comes from AWS Terrain Tiles, so these tools need internet.
+
+## 6. Mission planning
+
+- **H-hour and phases** (Scenario → Mission Plan, Ctrl+M): set H-hour in Zulu,
+  then phases with start times (minutes after H), colours and notes. Each phase
+  runs until the next starts; the table shows T+ and the DTG of each.
+- **Mission clock**: phase colours run under the simulation scrubber, the current
+  phase shows beside the clock, and the DTG (H-hour + elapsed) updates as it plays.
+- **Courses of action**: each COA has its own markers, routes and phases.
+  Create one from the current plan or blank, switch with the COA box in the subbar
+  or the Scenario menu, rename and compare them (markers, forces, routes, longest
+  route) in **Scenario → Courses of Action**. All COAs are saved in the file.
+- **Undo / redo** (Ctrl+Z, Ctrl+Y): every change to markers, phases and COAs, up
+  to 200 steps. The Edit menu names the step; quick repeats like slider drags
+  count as one.
+
+## 7. Scenario files, library and exports
+
+Scenarios are saved as GeoJSON FeatureCollections (`specopsFormat: 1`), so other
+GIS tools can read them. Roadmaps, unit composition, display settings and the
+timeline are stored in each feature's properties; H-hour, phases and the other
+COAs in a `specopsMission` member.
+
+| Command | Shortcut | What it does |
+|---|---|---|
+| Open Scenario… | Ctrl+O | Replaces the current scenario with a file |
+| Save / Save As… | Ctrl+S / Ctrl+Shift+S | Writes the current file (or library entry) |
+| Scenario Library… | Ctrl+L | Saves, lists, opens and deletes scenarios kept inside the app |
+| Import… | Ctrl+I | Adds GeoJSON, KML, KMZ, GPX or CSV features to the scenario |
+| Export Copy as GeoJSON… | Ctrl+E | Writes a timestamped copy without changing the current file |
+| Export as KML… | | For Google Earth and other GIS tools; keeps faction, type and SIDC |
+| Export Mission Briefing… | Ctrl+B | One HTML file: map image, situation, forces, phases, routes with arrival times, support |
+
+- **Import details**: KML/KMZ placemarks keep names and descriptions; multi-part
+  shapes are split; GPX waypoints, routes and tracks come in as points and lines;
+  CSV needs `lat`/`lon` columns (any common spelling) or an `mgrs` column, and
+  `name` / `description` / `faction` columns are used when present.
+- **Library**: the desktop app keeps it in a SQLite database in its data folder;
+  under `ng serve` it uses browser storage.
+- **Autosave and recovery**: unsaved changes are written every 30 seconds. After a
+  crash or a closed tab, the next start offers **Restore** or **Discard**.
+
+The menu bar shows the file name with a `●` when there are unsaved changes. The
+desktop app asks before closing or opening another file with unsaved changes.
+Under `ng serve`, Save downloads the file instead.
+
+## 8. Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo |
+| Ctrl+D | Duplicate the selected marker |
+| Ctrl+G | Go to coordinate |
+| Ctrl+Shift+G | Grid on / off |
+| Ctrl+M | Mission plan |
+| Ctrl+L | Scenario library |
+| Ctrl+B | Export briefing |
+| Ctrl+2 / Ctrl+3 | 2D map / 3D globe |
+| Esc | Close dialogs, back to Select |
+
+## 9. Pre-loaded scenario: Operation Northern Sentinel
+
+| Marker | Category | Faction / status | Roadmap |
 |---|---|---|---|
-| **DZ FALCON** | Infiltration | Parachute DZ (HALO) | Point (South-West) |
-| **INFIL PATH "VIPER"** | Maneuver | Covert Infil Route | Line (DZ to ORP) |
-| **ORP SHADOW** | Control Point | Objective Rally Point | Point (Hold position) |
-| **ODA 542 / Team Spearhead** | Friendly SOF | Direct Action Assault | Point (Assault line) |
-| **Sniper "Ghost 1-1"** | Friendly SOF | .338 Lapua Marksman | Point (Overwatch hill) |
-| **HVT COMPOUND "OMEGA"** | Target | High-Value Target | Point (Fortified site) |
-| **HOT ENEMY OVERWATCH** | Threat Area | Extreme Danger Zone | Red Polygon |
-| **ROADSIDE IED HAZARD** | Hazard | 152mm HE Shell IED | Point (Paved road) |
-| **PRIMARY ESCAPE ROUTE** | Egress | Amber E&E Corridor | Line (Target to LZ) |
-| **PRIMARY EXFIL (LZ HAWK)** | Extraction | Helicopter Landing Pad | Point (North-East) |
+| Alpha Recon Patrol (Squad) | Units | Friendly, confirmed | 3 waypoints |
+| Sniper "Ghost 1-1" (Solo) | Units | Friendly, confirmed | 2 waypoints |
+| Hostile Assault Squad (Red Cell) | Units | Hostile, reported | 2 waypoints |
+| Enemy Lone Sentry (Outpost) | Units | Hostile, reported | 2 waypoints |
+| Ironclad 1 (M1A2 Abrams) | Vehicles | Friendly, confirmed | |
+| Field Ambulance 4 | Vehicles | Medical, confirmed | |
+| Traffic Control Point 3 | Positions | Friendly, confirmed | |
+| Satellite Comms Array | Positions | Friendly, confirmed | |
+| Suspected Culvert IED | Hazards | Unknown, unverified | |
+| Confirmed Road Crater | Hazards | Hazard, confirmed | |
+| Objective Titan (Bridgehead) | Objectives | Objective, confirmed | |
+| Rally Point Falcon | Objectives | Friendly, confirmed | |
+| Forward Aid Station (Charlie) | Medical | Medical, confirmed | |
+| Civilian Evacuee Gathering | Medical | Neutral, reported | |
+| FARP Fuel Bladder (Oasis) | Logistics | Friendly, confirmed | |
+| Ammo Supply Point Delta | Logistics | Friendly, confirmed | |
 
----
-
-## How To Use The SpecOps Tools
-
-1. **Deploy Bombs / IEDs**:
-   - Click the red **`+ Bomb / IED`** button in the top toolbar or bottom dock, then click anywhere on the map to place an explosive hazard.
-   - Click the bomb icon on the map to view its blast radius in the Inspector, or click **Disarm** to mark it neutralized.
-2. **Deploy Extraction Points (LZ)**:
-   - Click the green **`+ Exfil (LZ)`** button, then click on a clear field or flat terrain to place an extraction helipad.
-3. **Draw an Escape Route**:
-   - Click **`Escape Route`** (amber button), then click waypoints along a valley or low ground leading to your LZ. Double-click to complete.
-4. **Draw a Hot Enemy Danger Zone**:
-   - Click **`Hot Zone`** (red hazard button), click boundary points around the enemy compound or patrol zone, and double-click to enclose the danger area.
-5. **Draw a Stealth Infiltration Path**:
-   - Click **`Infil Path`** (cyan button) and plot the covert entry route from insertion to ORP.
-6. **Deploy SOF Operators or Sentries**:
-   - Open the **SYMBOLS** tab in the sidebar, select **Special Operations** or **Hostile Threats**, click **Deploy**, and place them on the map.
+`public/sample-tactical-operation.geojson` is a smaller sample ("Exercise Shadow
+Dagger") that you can open with **File → Open Scenario**.

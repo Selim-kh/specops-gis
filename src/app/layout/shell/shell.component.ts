@@ -13,13 +13,23 @@ import { RouterOutlet, Router } from '@angular/router';
 import { Subject, takeUntil } from 'rxjs';
 
 import { ViewportSyncService } from '../../core/services/viewport-sync.service';
-import { LayerManagerService } from '../../core/services/layer-manager.service';
+import { LayerManagerService, OVERLAY_INFO, OverlayId } from '../../core/services/layer-manager.service';
 import {
   MilitaryOperationsService,
   GlobalDisplayOptions,
+  HistoryState,
+  CoordFormat,
+  DEFAULT_DISPLAY_OPTIONS,
+  SIMULATION_SPEEDS,
 } from '../../core/services/military-operations.service';
+import { formatMissionClock } from '../../core/utils/movement-sim';
+import { FileActionResult, IMPORT_ACCEPT, ScenarioFileService } from '../../core/services/scenario-file.service';
+import { MapSnapshotService } from '../../core/services/map-snapshot.service';
+import { buildBriefingHtml } from '../../core/utils/briefing';
+import { MissionPlannerComponent, PlannerTab } from '../../features/mission/mission-planner.component';
+import { ScenarioLibraryComponent } from '../../features/library/scenario-library.component';
+import { MissionState, defaultMissionState, formatDtg, phaseAt } from '../../core/models/mission.model';
 import { ActiveEngine, ViewportState } from '../../core/models/viewport-state.model';
-import { LayerGroup } from '../../core/models/gis-layer.model';
 import {
   TacticalMarker,
   MarkerCategory,
@@ -30,12 +40,18 @@ import {
   TACTICAL_CATALOG,
   FACTION_CONFIG,
   VERIFICATION_CONFIG,
+  MIL_PRESETS,
 } from '../../core/models/military.model';
+import { TacticalIconService } from '../../core/services/tactical-icon.service';
+import { GLYPH_GROUPS, glyphLabel } from '../../core/icons/glyphs';
+import { formatCoordinate, formatDistance, parseCoordinate } from '../../core/utils/mgrs';
+import { TerrainAnalysisService } from '../../core/services/terrain-analysis.service';
+import { ElevationProfileComponent } from '../../features/terrain/elevation-profile.component';
 
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterOutlet],
+  imports: [CommonModule, FormsModule, RouterOutlet, ElevationProfileComponent, MissionPlannerComponent, ScenarioLibraryComponent],
   templateUrl: './shell.component.html',
   styleUrls: ['./shell.component.scss'],
 })
@@ -46,9 +62,7 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   // ── Viewport & Engine ─────────────────────────────────────────
   viewport = signal<ViewportState | null>(null);
-  layerGroups = signal<LayerGroup[]>([]);
   activeMenu = signal<string | null>(null);
-  selectedLayerId = signal<string | null>(null);
 
   // ── Marker State ─────────────────────────────────────────────
   markers = signal<TacticalMarker[]>([]);
@@ -69,15 +83,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   verificationFilter = signal<VerificationStatus | 'ALL'>('ALL');
 
   // ── Display Options ───────────────────────────────────────────
-  displayOptions = signal<GlobalDisplayOptions>({
-    iconSize: 'md',
-    showLabels: true,
-    opacity: 1,
-    showGrid: false,
-    minZoomThreshold: 3,
-    elevationOffset3D: 0,
-    remainVisibleZoomOut3D: true,
-  });
+  displayOptions = signal<GlobalDisplayOptions>({ ...DEFAULT_DISPLAY_OPTIONS });
 
   // ── Object Details – Editing State ────────────────────────────
   editingName = signal<string>('');
@@ -102,9 +108,116 @@ export class ShellComponent implements OnInit, OnDestroy {
   builderMovementMode = signal<'COVERT_STALK' | 'FOOT_PATROL' | 'TACTICAL_RUSH' | 'VEHICLE_CONVOY'>('FOOT_PATROL');
   builderSpeedKmh = signal<number>(4);
 
+  readonly builderTypeOptions: Array<{ value: 'SQUAD' | 'SOLO_INFANTRY' | 'SNIPER' | 'SENTRY'; label: string }> = [
+    { value: 'SQUAD', label: '👥 Squad' },
+    { value: 'SOLO_INFANTRY', label: '👤 Solo Infantry' },
+    { value: 'SNIPER', label: '🎯 Sniper' },
+    { value: 'SENTRY', label: '🛡️ Sentry' },
+  ];
+
+  readonly movementModeOptions: Array<{
+    value: 'COVERT_STALK' | 'FOOT_PATROL' | 'TACTICAL_RUSH' | 'VEHICLE_CONVOY';
+    label: string;
+    speed: number;
+  }> = [
+    { value: 'COVERT_STALK', label: '🥷 Stalk (1.5 km/h)', speed: 1.5 },
+    { value: 'FOOT_PATROL', label: '🚶 Patrol (4 km/h)', speed: 4 },
+    { value: 'TACTICAL_RUSH', label: '🏃 Rush (10 km/h)', speed: 10 },
+    { value: 'VEHICLE_CONVOY', label: '🚚 Convoy (30 km/h)', speed: 30 },
+  ];
+
+  /** First problem with the builder form, or null when it can be deployed. */
+  builderError = computed<string | null>(() => {
+    if (!this.builderName().trim()) return 'Unit name is required.';
+    if (!this.builderCallsign().trim()) return 'Callsign is required.';
+    if (this.builderType() === 'SQUAD' && !(this.builderHeadcount() >= 2)) return 'A squad needs at least 2 people.';
+    if (!(this.builderSpeedKmh() > 0)) return 'Speed must be above 0 km/h.';
+    return null;
+  });
+
   // ── Movement Simulation State ─────────────────────────────────
   isSimulating = signal<boolean>(false);
   simulationProgress = signal<number>(0);
+  simulationTotalMinutes = signal<number>(0);
+  simulationSpeed = signal<number>(60);
+  readonly simulationSpeeds = SIMULATION_SPEEDS;
+  /** "T+12:30 / T+45:00" mission clock shown next to the scrubber. */
+  mission = signal<MissionState>(defaultMissionState());
+  plannerTab = signal<PlannerTab | null>(null);
+  showLibrary = signal(false);
+
+  /** Phase bands under the scrubber, on the same scale (0 … longest route). */
+  phaseBands = computed(() => {
+    const total = this.simulationTotalMinutes();
+    if (total <= 0) return [];
+    const list = [...this.mission().phases].sort((a, b) => a.startMinutes - b.startMinutes);
+    return list
+      .map((p, i) => {
+        const start = Math.min(p.startMinutes, total);
+        const end = Math.min(i + 1 < list.length ? list[i + 1].startMinutes : total, total);
+        return { id: p.id, name: p.name, color: p.color, left: (start / total) * 100, width: ((end - start) / total) * 100 };
+      })
+      .filter((b) => b.width > 0);
+  });
+
+  private elapsedMinutes = computed(() => this.simulationProgress() * this.simulationTotalMinutes());
+  currentPhase = computed(() => phaseAt(this.mission().phases, this.elapsedMinutes()));
+  missionDtg = computed(() => {
+    const h = this.mission().hHour;
+    return h ? formatDtg(new Date(new Date(h).getTime() + this.elapsedMinutes() * 60000)) : null;
+  });
+
+  simulationClock = computed(() => {
+    const total = this.simulationTotalMinutes();
+    return `${formatMissionClock(this.simulationProgress() * total)} / ${formatMissionClock(total)}`;
+  });
+
+  // ── Catalog type finder & icon picker ─────────────────────────
+  readonly catalogTypeCount = MIL_PRESETS.length;
+  catalogQuery = signal('');
+  catalogResults = computed(() => {
+    const words = this.catalogQuery().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    return MIL_PRESETS.filter((item) => {
+      const hay = `${item.name} ${item.defaultDescription} ${item.typeId} ${item.symbolIcon}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    }).slice(0, 30);
+  });
+  showIconPicker = signal(false);
+  readonly glyphGroups = GLYPH_GROUPS;
+  readonly glyphLabel = glyphLabel;
+
+  catalogIcon(item: CatalogItem): string {
+    return this.iconService.generateMarkerDataUrl({ symbolIcon: item.symbolIcon, faction: item.defaultFaction, size: 22 });
+  }
+
+  markerIcon(m: TacticalMarker, size = 16): string {
+    return this.iconService.generateMarkerDataUrl({
+      symbolIcon: m.symbolIcon,
+      faction: m.faction,
+      verification: m.verification,
+      size,
+    });
+  }
+
+  glyphIcon(key: string, faction: FactionStatus): string {
+    return this.iconService.generateMarkerDataUrl({ symbolIcon: key, faction, size: 30 });
+  }
+
+  defaultIconFor(m: TacticalMarker): string {
+    return MIL_PRESETS.find((p) => p.typeId === m.typeId)?.symbolIcon ?? m.symbolIcon;
+  }
+
+  setMarkerIcon(key: string): void {
+    const m = this.selectedMarker();
+    if (!m || m.symbolIcon === key) return;
+    this.militaryService.updateMarker({ ...m, symbolIcon: key }, `Changed icon to ${glyphLabel(key)}`);
+  }
+
+  resetMarkerIcon(): void {
+    const m = this.selectedMarker();
+    if (m) this.setMarkerIcon(this.defaultIconFor(m));
+  }
 
   // ── Catalog reference for templates ──────────────────────────
   readonly catalog = TACTICAL_CATALOG;
@@ -139,7 +252,9 @@ export class ShellComponent implements OnInit, OnDestroy {
     { id: 'CIRCLE', label: 'Circle / Radius', desc: 'Security perimeter or standoff radius', color: '#a855f7' },
     { id: 'POLYGON', label: 'Polygon / Area', desc: 'Tactical sector or AOI boundary', color: '#22c55e' },
     { id: 'TEXT_LABEL', label: 'Text Label', desc: 'Click map to place annotation text', color: '#facc15' },
-    { id: 'MEASURE', label: 'Measure Range', desc: 'Draw line to measure distance', color: '#9ca3af' },
+    { id: 'MEASURE', label: 'Measure Range', desc: 'Range and bearing (degrees / mils) per leg', color: '#9ca3af' },
+    { id: 'LOS', label: 'Line of Sight', desc: 'Click observer, then target: terrain masking check', color: '#22c55e' },
+    { id: 'VIEWSHED', label: 'Viewshed', desc: 'Ground visible from an observation point', color: '#22c55e' },
   ];
 
   readonly layerCategories: Array<{ key: MarkerCategory; label: string; icon: string }> = [
@@ -152,7 +267,31 @@ export class ShellComponent implements OnInit, OnDestroy {
     { key: 'LOGISTICS_SUPPORT', label: 'Logistics & Support', icon: '📦' },
   ];
 
-  readonly menus = ['File', 'View', 'Scenario', 'Tools', 'Help'];
+  readonly menus = ['File', 'Edit', 'View', 'Scenario', 'Tools', 'Help'];
+
+  // ── Coordinates ───────────────────────────────────────────────
+  readonly coordFormats: Array<{ id: CoordFormat; label: string }> = [
+    { id: 'MGRS', label: 'MGRS' },
+    { id: 'DD', label: 'Decimal degrees' },
+    { id: 'DMS', label: 'Deg-min-sec' },
+    { id: 'UTM', label: 'UTM' },
+  ];
+  readonly ringPresets: Array<{ label: string; title: string; rings: number[] }> = [
+    { label: 'Rifle', title: 'Small arms: 300 m / 600 m', rings: [300, 600] },
+    { label: 'MG', title: 'Machine gun: 800 m / 1.8 km', rings: [800, 1800] },
+    { label: 'ATGM', title: 'Anti-tank guided missile: 2 km / 4 km', rings: [2000, 4000] },
+    { label: 'Mortar', title: 'Mortar: 3.5 km / 7 km', rings: [3500, 7000] },
+    { label: 'Sensor', title: 'Observation / sensor: 1 km / 3 km / 5 km', rings: [1000, 3000, 5000] },
+  ];
+  showGoTo = signal(false);
+  goToText = signal('');
+  goToError = signal<string | null>(null);
+  cursorOnMap = computed(() => this.viewportSync.cursor() !== null);
+  cursorText = computed(() => {
+    const pos = this.viewportSync.cursor() ?? this.viewport()?.camera.center;
+    return pos ? formatCoordinate(pos.lat, pos.lon, this.displayOptions().coordFormat) : '—';
+  });
+  history = signal<HistoryState>({ canUndo: false, canRedo: false, undoLabel: null, redoLabel: null });
 
   // ── Computed ──────────────────────────────────────────────────
   activeEngine = computed(() => this.viewport()?.activeEngine ?? '2d');
@@ -174,7 +313,11 @@ export class ShellComponent implements OnInit, OnDestroy {
     private viewportSync: ViewportSyncService,
     private layerManager: LayerManagerService,
     private militaryService: MilitaryOperationsService,
-    private router: Router
+    private router: Router,
+    readonly scenarioFile: ScenarioFileService,
+    private iconService: TacticalIconService,
+    private terrain: TerrainAnalysisService,
+    private snapshots: MapSnapshotService
   ) {}
 
   ngOnInit(): void {
@@ -183,11 +326,6 @@ export class ShellComponent implements OnInit, OnDestroy {
       .pipe(takeUntil(this.destroy$))
       .subscribe((state) => this.viewport.set(state));
 
-    // Layer groups
-    this.layerManager.groups
-      .pipe(takeUntil(this.destroy$))
-      .subscribe((groups) => this.layerGroups.set(groups));
-    this.layerManager.loadDefaultLayers();
 
     // Tactical markers stream
     this.militaryService.filteredMarkers$
@@ -242,6 +380,20 @@ export class ShellComponent implements OnInit, OnDestroy {
       .pipe(takeUntil(this.destroy$))
       .subscribe((prog) => this.simulationProgress.set(prog));
 
+    this.militaryService.mission$.pipe(takeUntil(this.destroy$)).subscribe((m) => this.mission.set(m));
+
+    this.militaryService.simulationTotalMinutes$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((min) => this.simulationTotalMinutes.set(min));
+
+    this.militaryService.simulationSpeed$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((speed) => this.simulationSpeed.set(speed));
+
+    this.militaryService.history$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((h) => this.history.set(h));
+
     // Keyboard shortcuts
     document.addEventListener('keydown', this.onKeyDown);
   }
@@ -283,6 +435,93 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   closeMenus(): void {
     this.activeMenu.set(null);
+  }
+
+  // ── Coordinates & go-to ───────────────────────────────────────
+  cycleCoordFormat(): void {
+    const ids = this.coordFormats.map((f) => f.id);
+    const next = ids[(ids.indexOf(this.displayOptions().coordFormat) + 1) % ids.length];
+    this.militaryService.updateDisplayOptions({ coordFormat: next });
+  }
+
+  toggleGoTo(): void {
+    this.closeMenus();
+    this.goToError.set(null);
+    this.showGoTo.set(!this.showGoTo());
+    if (this.showGoTo()) setTimeout(() => (document.getElementById('goto-input') as HTMLInputElement | null)?.select());
+  }
+
+  goToCoordinate(): void {
+    const pos = parseCoordinate(this.goToText());
+    if (!pos) {
+      this.goToError.set('Not a coordinate I can read. Try "35VLD2362515562" or "56.95, 24.1".');
+      return;
+    }
+    this.viewportSync.requestFlyTo(pos.lat, pos.lon, Math.max(Number(this.cameraZoom()) || 0, 15));
+    this.showGoTo.set(false);
+    this.triggerBanner(`Centred on ${formatCoordinate(pos.lat, pos.lon, this.displayOptions().coordFormat)}`);
+  }
+
+  copyMarkerCoords(m: TacticalMarker): void {
+    const text = this.getMarkerCoordsDisplay(m);
+    void navigator.clipboard?.writeText(text).then(
+      () => this.triggerBanner(`Copied ${text}`),
+      () => this.triggerBanner('Could not copy to the clipboard')
+    );
+  }
+
+  // ── Elevation profile ─────────────────────────────────────────
+  /** The path a profile can be drawn along: a line, or a unit's start plus its roadmap. */
+  profilePath(m: TacticalMarker): [number, number][] | null {
+    if (m.geometry.type === 'LineString' && m.geometry.coordinates.length > 1) return m.geometry.coordinates as [number, number][];
+    if (m.geometry.type === 'Point' && m.movementPlan?.waypoints?.length) {
+      return [m.geometry.coordinates as [number, number], ...m.movementPlan.waypoints.map((w) => w.coordinates)];
+    }
+    if (m.geometry.type === 'Polygon' && m.geometry.coordinates[0]?.length > 2) return m.geometry.coordinates[0] as [number, number][];
+    return null;
+  }
+
+  showElevationProfile(m: TacticalMarker): void {
+    const path = this.profilePath(m);
+    if (path) void this.terrain.showProfile(`Elevation · ${m.name}`, path);
+  }
+
+  // ── Range rings ───────────────────────────────────────────────
+  ringsText(m: TacticalMarker): string {
+    return (m.display.rangeRings ?? []).map((r) => (r >= 1000 ? `${+(r / 1000).toFixed(2)}km` : `${r}`)).join(', ');
+  }
+
+  setRangeRingsText(text: string): void {
+    const rings = text
+      .split(/[,;\s]+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean)
+      .map((t) => (t.endsWith('km') ? parseFloat(t) * 1000 : parseFloat(t)))
+      .filter((r) => Number.isFinite(r) && r > 0 && r <= 500_000);
+    this.setRangeRings(rings);
+  }
+
+  setRangeRings(rings: number[]): void {
+    const m = this.selectedMarker();
+    if (!m) return;
+    const sorted = [...new Set(rings.map((r) => Math.round(r)))].sort((a, b) => a - b);
+    this.militaryService.updateMarker(
+      { ...m, display: { ...m.display, rangeRings: sorted } },
+      sorted.length ? `Range rings ${sorted.map((r) => formatDistance(r)).join(' / ')}` : 'Cleared range rings'
+    );
+  }
+
+  // ── Undo / redo ───────────────────────────────────────────────
+  undo(): void {
+    const label = this.militaryService.undo();
+    this.closeMenus();
+    if (label) this.triggerBanner(`Undone: ${label}`);
+  }
+
+  redo(): void {
+    const label = this.militaryService.redo();
+    this.closeMenus();
+    if (label) this.triggerBanner(`Redone: ${label}`);
   }
 
   // ── Drawing Tools ─────────────────────────────────────────────
@@ -337,6 +576,15 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   toggleGrid(): void {
     this.militaryService.updateDisplayOptions({ showGrid: !this.displayOptions().showGrid });
+  }
+
+  setDisplay(options: Partial<GlobalDisplayOptions>): void {
+    this.militaryService.updateDisplayOptions(options);
+  }
+
+  setSymbology(symbology: 'tactical' | 'standard'): void {
+    this.militaryService.updateDisplayOptions({ symbology });
+    this.closeMenus();
   }
 
   // ── Object Details Panel ──────────────────────────────────────
@@ -403,8 +651,7 @@ export class ShellComponent implements OnInit, OnDestroy {
       lon = m.geometry.coordinates[0][0][0];
       lat = m.geometry.coordinates[0][0][1];
     }
-    this.viewportSync.setCenter(lat, lon);
-    this.viewportSync.setZoom(14.5);
+    this.viewportSync.requestFlyTo(lat, lon, 14.5);
   }
 
   updateHeight3D(height: number): void {
@@ -421,68 +668,162 @@ export class ShellComponent implements OnInit, OnDestroy {
     let lon = 0, lat = 0;
     if (m.geometry.type === 'Point' || m.geometry.type === 'Circle') {
       lon = m.geometry.coordinates[0]; lat = m.geometry.coordinates[1];
+    } else if (m.geometry.type === 'LineString') {
+      [lon, lat] = m.geometry.coordinates[0];
+    } else if (m.geometry.type === 'Polygon') {
+      [lon, lat] = m.geometry.coordinates[0][0];
     }
-    return `${lat.toFixed(5)}°N, ${lon.toFixed(5)}°E`;
+    return formatCoordinate(lat, lon, this.displayOptions().coordFormat);
   }
 
-  // ── Import / Export ───────────────────────────────────────────
-  triggerImportDialog(): void {
-    this.fileInputRef?.nativeElement?.click();
+  // ── File: Open / Save / Save As / Import / Export ─────────────
+  // Desktop builds use native dialogs (ScenarioFileService). Under ng serve the
+  // hidden <input type="file"> picks files, and saves become downloads.
+  private browserFileMode: 'open' | 'import' = 'import';
+  fileAccept = signal(IMPORT_ACCEPT);
+
+  async openScenario(): Promise<void> {
+    this.closeMenus();
+    if (this.scenarioFile.isDesktop) {
+      this.report(await this.scenarioFile.open());
+      return;
+    }
+    if (!(await this.scenarioFile.confirmDiscard('Open another file'))) return;
+    this.browserFileMode = 'open';
+    this.fileAccept.set('.geojson,.json');
+    setTimeout(() => this.fileInputRef?.nativeElement?.click());
   }
 
-  onFileSelected(event: Event): void {
+  async saveScenario(): Promise<void> {
+    this.closeMenus();
+    this.report(await this.scenarioFile.save());
+  }
+
+  async saveScenarioAs(): Promise<void> {
+    this.closeMenus();
+    this.report(await this.scenarioFile.saveAs());
+  }
+
+  /** Adds another file's markers to the current scenario. */
+  async triggerImportDialog(): Promise<void> {
+    this.closeMenus();
+    if (this.scenarioFile.isDesktop) {
+      this.report(await this.scenarioFile.importMerge());
+      return;
+    }
+    this.browserFileMode = 'import';
+    this.fileAccept.set(IMPORT_ACCEPT);
+    setTimeout(() => this.fileInputRef?.nativeElement?.click());
+  }
+
+  async onFileSelected(event: Event): Promise<void> {
     const target = event.target as HTMLInputElement;
     const file = target.files?.[0];
+    target.value = '';
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const content = e.target?.result as string;
-      const res = this.militaryService.importMarkersGeoJSON(content);
-      if (res.success) {
-        this.triggerBanner(`Imported ${res.count} markers from ${file.name}`);
-      } else {
-        this.triggerBanner(`Import failed: ${res.error}`);
-      }
-      target.value = '';
-    };
-    reader.readAsText(file);
+    this.report(
+      this.browserFileMode === 'open'
+        ? await this.scenarioFile.openFromBrowserFile(file)
+        : await this.scenarioFile.importFromBrowserFile(file)
+    );
   }
 
-  exportMarkersGeoJSON(): void {
-    const geojsonStr = this.militaryService.exportMarkersGeoJSON();
-    const filename = `specops_scenario_${Date.now()}.geojson`;
-    const blob = new Blob([geojsonStr], { type: 'application/geo+json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
-    this.triggerBanner(`Exported ${filename}`);
+  /** Writes a copy of the scenario without changing the current file. */
+  async exportMarkersGeoJSON(): Promise<void> {
+    this.closeMenus();
+    this.report(await this.scenarioFile.exportCopy());
   }
 
-  // ── Layer Management ──────────────────────────────────────────
-  toggleGroupExpanded(groupId: string): void {
-    this.layerManager.toggleGroupExpanded(groupId);
+  openLibrary(): void {
+    this.closeMenus();
+    this.showLibrary.set(true);
   }
 
-  toggleLayerVisibility(layerId: string, event: Event): void {
-    event.stopPropagation();
-    const layer = this.layerManager.getLayerById(layerId);
-    if (layer) {
-      this.layerManager.setLayerVisibility(layerId, !layer.visible);
+  restoreRecovery(): void {
+    this.report(this.scenarioFile.restoreRecovery());
+  }
+
+  async discardRecovery(): Promise<void> {
+    await this.scenarioFile.discardRecovery();
+    this.triggerBanner('Discarded the autosaved work');
+  }
+
+  recoveryTime(ms: number): string {
+    return new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  }
+
+  openPlanner(tab: PlannerTab): void {
+    this.closeMenus();
+    this.plannerTab.set(tab);
+  }
+
+  switchCoa(id: string): void {
+    this.closeMenus();
+    const coa = this.mission().coas.find((c) => c.id === id);
+    if (!coa || id === this.mission().activeCoaId) return;
+    this.militaryService.switchCoa(id);
+    this.triggerBanner(`Switched to ${coa.name}`);
+  }
+
+  newCoa(): void {
+    this.closeMenus();
+    const used = new Set(this.mission().coas.map((c) => c.name));
+    let i = 0;
+    while (used.has(`COA ${String.fromCharCode(65 + i)}`) && i < 25) i++;
+    const coa = this.militaryService.addCoa(`COA ${String.fromCharCode(65 + i)}`, true);
+    this.triggerBanner(`${coa.name} created from the current plan`);
+  }
+
+  async exportKml(): Promise<void> {
+    this.closeMenus();
+    this.report(await this.scenarioFile.exportKml());
+  }
+
+  /** Standalone HTML briefing with the current map view, tables, phases and routes. */
+  async exportBriefing(): Promise<void> {
+    this.closeMenus();
+    this.triggerBanner('Preparing briefing…');
+    const snap = await this.snapshots.capture();
+    const engine = snap?.engine === '3d' ? '3D globe' : '2D map';
+    const centre = this.viewport()?.camera.center;
+    const centreText = centre ? formatCoordinate(centre.lat, centre.lon, this.displayOptions().coordFormat) : '—';
+    const html = buildBriefingHtml({
+      scenarioName: this.militaryService.activeScenarioName,
+      markers: this.militaryService.currentMarkers,
+      mission: this.militaryService.mission,
+      coordFormat: this.displayOptions().coordFormat,
+      mapImage: snap?.image ?? null,
+      mapCaption: `Operational picture (${engine}) as shown at export, centred on ${centreText}.`,
+      iconFor: (m) => this.markerIcon(m, 28),
+    });
+    this.report(await this.scenarioFile.exportBriefing(html));
+  }
+
+  private report(result: FileActionResult): void {
+    if (result.message) this.triggerBanner(result.message);
+  }
+
+  // ── Map layers (basemap, overlays, offline maps) ──────────────
+  readonly overlayIds: OverlayId[] = ['hillshade', 'rangeRings', 'analysis'];
+  readonly overlayInfo = OVERLAY_INFO;
+
+  get layers(): LayerManagerService {
+    return this.layerManager;
+  }
+
+  async addOfflineMap(kind: 'mbtiles' | 'folder'): Promise<void> {
+    try {
+      const source = await this.layerManager.addOffline(kind);
+      if (source) this.triggerBanner(`Offline map "${source.name}" added (zoom ${source.minZoom}–${source.maxZoom})`);
+    } catch (err) {
+      this.triggerBanner(`Could not add offline map: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  selectLayer(layerId: string): void {
-    this.selectedLayerId.set(layerId);
+  async removeOfflineMap(id: string, name: string): Promise<void> {
+    await this.layerManager.removeOffline(id);
+    this.triggerBanner(`Removed offline map "${name}" (the file is untouched)`);
   }
-
-  selectedLayer = computed(() => {
-    const id = this.selectedLayerId();
-    return id ? this.layerManager.getLayerById(id) : null;
-  });
 
   markersInCategory(cat: MarkerCategory): TacticalMarker[] {
     return this.markers().filter((m) => m.category === cat);
@@ -529,6 +870,10 @@ export class ShellComponent implements OnInit, OnDestroy {
   // ── Keyboard Shortcuts ─────────────────────────────────────────
   private onKeyDown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') {
+      if (this.showUnitBuilderModal()) {
+        this.closeUnitBuilder();
+        return;
+      }
       this.closeMenus();
       this.militaryService.setTool('SELECT');
       this.militaryService.selectMarker(null);
@@ -541,17 +886,57 @@ export class ShellComponent implements OnInit, OnDestroy {
       e.preventDefault();
       this.switchEngine('3d');
     }
-    if (e.ctrlKey && e.key.toLowerCase() === 'e') {
-      e.preventDefault();
-      this.exportMarkersGeoJSON();
+    const key = e.key.toLowerCase();
+    const tag = document.activeElement?.tagName?.toLowerCase();
+    const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+    // In a text field, Ctrl+Z / Ctrl+Y stay the field's own text undo.
+    if (e.ctrlKey && !typing && !this.showUnitBuilderModal()) {
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        this.undo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        this.redo();
+      } else if (key === 'd' && this.selectedMarker()) {
+        e.preventDefault();
+        this.duplicateSelectedMarker();
+      } else if (key === 'g') {
+        e.preventDefault();
+        if (e.shiftKey) this.toggleGrid();
+        else this.toggleGoTo();
+      }
     }
-    if (e.ctrlKey && e.key.toLowerCase() === 'o') {
+    if (e.ctrlKey && key === 's') {
       e.preventDefault();
-      this.triggerImportDialog();
+      void (e.shiftKey ? this.saveScenarioAs() : this.saveScenario());
+    }
+    if (e.ctrlKey && key === 'o') {
+      e.preventDefault();
+      void this.openScenario();
+    }
+    if (e.ctrlKey && key === 'i') {
+      e.preventDefault();
+      void this.triggerImportDialog();
+    }
+    if (e.ctrlKey && key === 'l' && !typing) {
+      e.preventDefault();
+      this.showLibrary.set(!this.showLibrary());
+    }
+    if (e.ctrlKey && key === 'm' && !typing) {
+      e.preventDefault();
+      this.plannerTab.set(this.plannerTab() ? null : 'phases');
+    }
+    if (e.ctrlKey && key === 'b' && !typing) {
+      e.preventDefault();
+      void this.exportBriefing();
+    }
+    if (e.ctrlKey && key === 'e') {
+      e.preventDefault();
+      void this.exportMarkersGeoJSON();
     }
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedMarker()) {
       const activeTag = document.activeElement?.tagName?.toLowerCase();
-      if (activeTag !== 'input' && activeTag !== 'textarea') {
+      if (activeTag !== 'input' && activeTag !== 'textarea' && activeTag !== 'select' && !this.showUnitBuilderModal()) {
         this.deleteSelectedMarker();
       }
     }
@@ -632,6 +1017,7 @@ export class ShellComponent implements OnInit, OnDestroy {
       this.builderHeadcount.set(type === 'SQUAD' ? 8 : 1);
       this.builderPrimaryWeapon.set(type === 'SNIPER' ? 'Dragunov SVD' : 'AK-12 Rifle');
     }
+    this.setBuilderMovementMode(type === 'SNIPER' ? 'COVERT_STALK' : 'FOOT_PATROL');
     this.showUnitBuilderModal.set(true);
   }
 
@@ -639,7 +1025,19 @@ export class ShellComponent implements OnInit, OnDestroy {
     this.showUnitBuilderModal.set(false);
   }
 
+  setBuilderType(type: 'SQUAD' | 'SOLO_INFANTRY' | 'SNIPER' | 'SENTRY'): void {
+    this.builderType.set(type);
+    this.builderHeadcount.set(type === 'SQUAD' ? Math.max(this.builderHeadcount(), 8) : 1);
+  }
+
+  setBuilderMovementMode(mode: 'COVERT_STALK' | 'FOOT_PATROL' | 'TACTICAL_RUSH' | 'VEHICLE_CONVOY'): void {
+    this.builderMovementMode.set(mode);
+    const preset = this.movementModeOptions.find((o) => o.value === mode);
+    if (preset) this.builderSpeedKmh.set(preset.speed);
+  }
+
   confirmUnitBuilder(): void {
+    if (this.builderError()) return;
     const center = this.viewport()?.camera.center || { lon: 24.2, lat: 56.95 };
     const coords: [number, number] = [
       center.lon + (Math.random() - 0.5) * 0.015,
@@ -649,12 +1047,12 @@ export class ShellComponent implements OnInit, OnDestroy {
     let created: TacticalMarker;
     if (this.builderType() === 'SQUAD') {
       created = this.militaryService.createCustomSquad({
-        name: this.builderName(),
+        name: this.builderName().trim(),
         faction: this.builderFaction(),
         headcount: this.builderHeadcount(),
         primaryWeapon: this.builderPrimaryWeapon(),
         secondaryWeapon: this.builderSecondaryWeapon(),
-        callsign: this.builderCallsign(),
+        callsign: this.builderCallsign().trim(),
         leaderName: this.builderLeaderName(),
         coordinates: coords,
         speedKmh: this.builderSpeedKmh(),
@@ -662,12 +1060,12 @@ export class ShellComponent implements OnInit, OnDestroy {
       });
     } else {
       created = this.militaryService.createLoneInfantry({
-        name: this.builderName(),
+        name: this.builderName().trim(),
         faction: this.builderFaction(),
-        unitType: this.builderType() as any,
+        unitType: this.builderType() as 'SOLO_INFANTRY' | 'SNIPER' | 'SENTRY',
         primaryWeapon: this.builderPrimaryWeapon(),
         secondaryWeapon: this.builderSecondaryWeapon(),
-        callsign: this.builderCallsign(),
+        callsign: this.builderCallsign().trim(),
         leaderName: this.builderLeaderName(),
         coordinates: coords,
         speedKmh: this.builderSpeedKmh(),
@@ -715,8 +1113,15 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   // ── Movement Simulation Playback ──────────────────────────────
   playSimulation(): void {
-    this.militaryService.playSimulation();
-    this.triggerBanner('▶ Simulating tactical squad movements...');
+    if (this.militaryService.playSimulation()) {
+      this.triggerBanner('▶ Simulating tactical squad movements...');
+    } else {
+      this.triggerBanner('No unit has a movement roadmap yet. Plot one from the inspector first.');
+    }
+  }
+
+  setSimulationSpeed(speed: number): void {
+    this.militaryService.setSimulationSpeed(speed);
   }
 
   pauseSimulation(): void {

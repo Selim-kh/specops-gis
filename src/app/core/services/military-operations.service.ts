@@ -10,24 +10,56 @@ import {
   TimelineEntry,
   Scenario,
   TACTICAL_CATALOG,
+  FACTION_CONFIG,
+  VERIFICATION_CONFIG,
   MIL_PRESETS,
   MovementWaypoint,
   UnitMovementPlan,
   UnitComposition,
 } from '../models/military.model';
-import { TacticalIconService } from './tactical-icon.service';
+import { SymbologyMode, TacticalIconService } from './tactical-icon.service';
+import { flattenFeatures } from '../utils/import-formats';
+import {
+  CourseOfAction,
+  MissionPhase,
+  MissionState,
+  PHASE_COLORS,
+  defaultMissionState,
+} from '../models/mission.model';
+import {
+  getMarkerOrigin,
+  hasPlayableRoadmap,
+  planDurationMinutes,
+  recalculateMovementPlan,
+} from '../utils/movement-sim';
 
-export function calculateDistanceMeters(coord1: [number, number], coord2: [number, number]): number {
-  const R = 6371e3;
-  const lat1 = (coord1[1] * Math.PI) / 180;
-  const lat2 = (coord2[1] * Math.PI) / 180;
-  const dLat = ((coord2[1] - coord1[1]) * Math.PI) / 180;
-  const dLon = ((coord2[0] - coord1[0]) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c);
+// Kept as a re-export so existing imports from this service keep working.
+export { calculateDistanceMeters } from '../utils/movement-sim';
+
+/** Playback rates for the simulation: simulated minutes per real minute. */
+export const SIMULATION_SPEEDS = [30, 60, 120, 300, 600] as const;
+
+const KNOWN_FACTIONS = new Set<string>(Object.keys(FACTION_CONFIG));
+const KNOWN_VERIFICATIONS = new Set<string>(Object.keys(VERIFICATION_CONFIG));
+const DEFAULT_DISPLAY = { iconSize: 'md' as const, showLabel: true, opacity: 1, height3D: 0, remainVisibleZoomOut3D: true };
+
+function newMarkerId(): string {
+  return `marker-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+}
+
+/** Geometry types the 2D/3D renderers can draw, with coordinates present. */
+/** Geometry the maps can draw. Multi-part geometry is split up on import (flattenFeatures). */
+function isSupportedGeometry(g: any): boolean {
+  if (!g || !Array.isArray(g.coordinates)) return false;
+  if (g.type === 'Circle') return typeof g.radiusMeters === 'number';
+  return ['Point', 'LineString', 'Polygon'].includes(g.type);
+}
+
+/** Recomputes roadmap distances/durations from coordinates (no-op without a plan). */
+function withRecalculatedPlan(marker: TacticalMarker): TacticalMarker {
+  const origin = getMarkerOrigin(marker);
+  if (!marker.movementPlan || !origin) return marker;
+  return { ...marker, movementPlan: recalculateMovementPlan(origin, marker.movementPlan) };
 }
 
 export interface GlobalDisplayOptions {
@@ -38,6 +70,132 @@ export interface GlobalDisplayOptions {
   minZoomThreshold: number;
   elevationOffset3D: number;
   remainVisibleZoomOut3D: boolean;
+  /** 'tactical' = custom icons, 'standard' = MIL-STD-2525C via milsymbol. */
+  symbology: SymbologyMode;
+  /** 3D view draws procedural 3D models instead of flat icons where one exists. */
+  models3D: boolean;
+  /** 3D view uses real elevation (AWS Terrain Tiles) instead of a smooth globe. */
+  terrain3D: boolean;
+  /** How coordinates are shown in the status bar and inspector. */
+  coordFormat: CoordFormat;
+  /** Which grid the 2D map draws when showGrid is on. */
+  gridStyle: 'MGRS' | 'LATLON';
+  /** 2D map groups nearby point markers into numbered clusters when zoomed out. */
+  clusterMarkers: boolean;
+}
+
+export type CoordFormat = 'MGRS' | 'DD' | 'DMS' | 'UTM';
+
+/** What the Edit menu shows for the next undo / redo. */
+export interface HistoryState {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel: string | null;
+  redoLabel: string | null;
+}
+
+interface HistoryEntry {
+  markers: TacticalMarker[];
+  mission: MissionState;
+  label: string;
+}
+
+const HISTORY_LIMIT = 200;
+/** Repeats of the same action closer together than this become one undo step (sliders, nudges). */
+const HISTORY_COALESCE_MS = 600;
+
+export const DEFAULT_DISPLAY_OPTIONS: GlobalDisplayOptions = {
+  iconSize: 'md',
+  showLabels: true,
+  opacity: 1,
+  showGrid: false,
+  minZoomThreshold: 3,
+  elevationOffset3D: 0,
+  remainVisibleZoomOut3D: true,
+  symbology: 'tactical',
+  models3D: true,
+  terrain3D: false,
+  coordFormat: 'MGRS',
+  gridStyle: 'MGRS',
+  clusterMarkers: true,
+};
+
+function sortPhases(phases: MissionPhase[]): MissionPhase[] {
+  return [...phases].sort((a, b) => a.startMinutes - b.startMinutes);
+}
+
+/** A marker as a GeoJSON feature; app data lives in the properties. */
+export function markerToFeature(m: TacticalMarker): Record<string, unknown> {
+  return {
+    type: 'Feature',
+    id: m.id,
+    geometry: m.geometry,
+    properties: {
+      ...m.properties,
+      name: m.name,
+      category: m.category,
+      typeId: m.typeId,
+      typeName: m.typeName,
+      faction: m.faction,
+      verification: m.verification,
+      symbolIcon: m.symbolIcon,
+      description: m.description,
+      source: m.source,
+      visible: m.visible,
+      lastUpdated: m.lastUpdated,
+      createdAt: m.createdAt,
+      timeline: m.timeline,
+      attachments: m.attachments,
+      display: m.display,
+      ...(m.sidc ? { sidc: m.sidc } : {}),
+      ...(m.echelon ? { echelon: m.echelon } : {}),
+      ...(m.movementPlan ? { movementPlan: m.movementPlan } : {}),
+      ...(m.unitComposition ? { unitComposition: m.unitComposition } : {}),
+    },
+  };
+}
+
+/**
+ * A GeoJSON feature as a marker, or null for unsupported geometry. Ids found
+ * in `existingIds` are replaced so nothing is overwritten; the new id is added.
+ */
+export function featureToMarker(f: any, existingIds: Set<string>, scenarioId: string): TacticalMarker | null {
+  if (!isSupportedGeometry(f?.geometry)) return null;
+  const {
+    name, category, typeId, typeName, faction, verification, symbolIcon, description,
+    source, visible, lastUpdated, createdAt, timeline, attachments, display,
+    sidc, echelon, movementPlan, unitComposition, ...userProps
+  } = (f.properties || {}) as Record<string, any>;
+
+  let id = f.id !== undefined && f.id !== null ? String(f.id) : newMarkerId();
+  if (existingIds.has(id)) id = newMarkerId();
+  existingIds.add(id);
+
+  return withRecalculatedPlan({
+    id,
+    name: typeof name === 'string' && name ? name : 'Imported Annotation',
+    category: category in TACTICAL_CATALOG ? category : 'OBJECTIVES_AREAS',
+    typeId: typeId || 'point_of_interest',
+    typeName: typeName || 'Point of interest',
+    faction: KNOWN_FACTIONS.has(faction) ? faction : 'NEUTRAL',
+    verification: KNOWN_VERIFICATIONS.has(verification) ? verification : 'reported',
+    geometry: f.geometry,
+    symbolIcon: symbolIcon || 'poi',
+    description: description || '',
+    source: source || 'Imported File',
+    visible: visible !== false,
+    createdAt: createdAt || new Date().toISOString(),
+    lastUpdated: lastUpdated || new Date().toISOString(),
+    scenarioId,
+    timeline: Array.isArray(timeline) ? timeline : [],
+    attachments: Array.isArray(attachments) ? attachments : [],
+    display: { ...DEFAULT_DISPLAY, ...(display || {}) },
+    properties: userProps,
+    ...(sidc ? { sidc } : {}),
+    ...(echelon ? { echelon } : {}),
+    ...(movementPlan?.waypoints ? { movementPlan } : {}),
+    ...(unitComposition ? { unitComposition } : {}),
+  });
 }
 
 @Injectable({
@@ -633,15 +791,7 @@ export class MilitaryOperationsService {
     this.categoryVisibilitySubject.asObservable();
 
   // ── Global Display Options ───────────────────────────────────────────────
-  private displayOptionsSubject = new BehaviorSubject<GlobalDisplayOptions>({
-    iconSize: 'md',
-    showLabels: true,
-    opacity: 1.0,
-    showGrid: false,
-    minZoomThreshold: 3,
-    elevationOffset3D: 0,
-    remainVisibleZoomOut3D: true,
-  });
+  private displayOptionsSubject = new BehaviorSubject<GlobalDisplayOptions>({ ...DEFAULT_DISPLAY_OPTIONS });
   public displayOptions$: Observable<GlobalDisplayOptions> = this.displayOptionsSubject.asObservable();
 
   // ── Filtered Markers Stream ──────────────────────────────────────────────
@@ -685,7 +835,11 @@ export class MilitaryOperationsService {
     })
   );
 
-  constructor(private iconService: TacticalIconService) {}
+  constructor(private iconService: TacticalIconService) {
+    // The seeded roadmaps carry hand-typed distances/durations that don't match
+    // their coordinates; recompute them so the inspector and simulation agree.
+    this.markersSubject.next(this.markersSubject.value.map(withRecalculatedPlan));
+  }
 
   // ── Accessors ────────────────────────────────────────────────────────────
   get activeTool(): DrawingToolType {
@@ -755,9 +909,15 @@ export class MilitaryOperationsService {
 
   // ── Marker CRUD Operations ───────────────────────────────────────────────
   addMarker(marker: TacticalMarker): void {
-    const updated = [...this.markersSubject.value, marker];
-    this.markersSubject.next(updated);
+    marker = withRecalculatedPlan(marker);
+    this.commit([...this.markersSubject.value, marker], `Add ${marker.name}`);
     this.selectedMarkerIdSubject.next(marker.id);
+  }
+
+  /** Adds several markers as one undo step (imports). */
+  addMarkers(markers: TacticalMarker[], label: string): void {
+    if (!markers.length) return;
+    this.commit([...this.markersSubject.value, ...markers.map(withRecalculatedPlan)], label);
   }
 
   updateMarker(updated: TacticalMarker, actionSummary?: string): void {
@@ -776,13 +936,22 @@ export class MilitaryOperationsService {
       updated.lastUpdated = new Date().toISOString();
     }
 
+    // Moving a unit changes its first leg, so roadmap totals are always recomputed.
+    updated = withRecalculatedPlan(updated);
     const next = current.map((m) => (m.id === updated.id ? updated : m));
-    this.markersSubject.next(next);
+    this.commit(
+      next,
+      actionSummary ? `${actionSummary} (${updated.name})` : `Edit ${updated.name}`,
+      this.missionSubject.value,
+      // Same kind of edit to the same marker, numbers ignored: "Set 3D height to 40m" ≈ "… 45m".
+      `edit:${updated.id}:${(actionSummary ?? '').replace(/[-\d.]+/g, '#')}`
+    );
   }
 
   deleteMarker(id: string): void {
-    const next = this.markersSubject.value.filter((m) => m.id !== id);
-    this.markersSubject.next(next);
+    const target = this.markersSubject.value.find((m) => m.id === id);
+    if (!target) return;
+    this.commit(this.markersSubject.value.filter((m) => m.id !== id), `Delete ${target.name}`);
     if (this.selectedMarkerIdSubject.value === id) {
       this.selectedMarkerIdSubject.next(null);
     }
@@ -937,83 +1106,137 @@ export class MilitaryOperationsService {
   }
 
   // ── Import / Export ───────────────────────────────────────────────────────
+  // Scenario files are GeoJSON FeatureCollections, so other GIS tools can read
+  // them. App-specific data (roadmaps, unit composition, display settings) is
+  // stored in each feature's properties next to the user's own properties.
+
+  /** Bump when the file layout changes, and handle older versions on import. */
+  static readonly SCENARIO_FORMAT_VERSION = 1;
+
   exportMarkersGeoJSON(): string {
-    const markers = this.markersSubject.value;
+    const mission = this.missionSubject.value;
     const geojson = {
       type: 'FeatureCollection',
+      specopsFormat: MilitaryOperationsService.SCENARIO_FORMAT_VERSION,
       scenarioId: this.activeScenarioIdSubject.value,
       scenarioName: this.scenariosSubject.value.find((s) => s.id === this.activeScenarioIdSubject.value)?.name,
       exportedAt: new Date().toISOString(),
-      features: markers.map((m) => ({
-        type: 'Feature',
-        id: m.id,
-        geometry: m.geometry,
-        properties: {
-          name: m.name,
-          category: m.category,
-          typeId: m.typeId,
-          typeName: m.typeName,
-          faction: m.faction,
-          verification: m.verification,
-          symbolIcon: m.symbolIcon,
-          description: m.description,
-          source: m.source,
-          lastUpdated: m.lastUpdated,
-          createdAt: m.createdAt,
-          timeline: m.timeline,
-          attachments: m.attachments,
-          display: m.display,
-          ...m.properties,
-        },
-      })),
+      // Phases, H-hour and the other courses of action. GIS tools ignore this
+      // "foreign member"; the features below are always the active COA.
+      specopsMission: {
+        hHour: mission.hHour,
+        phases: mission.phases,
+        activeCoaId: mission.activeCoaId,
+        coas: mission.coas.map((c) => ({
+          id: c.id,
+          name: c.name,
+          ...(c.notes ? { notes: c.notes } : {}),
+          ...(c.phases ? { phases: c.phases } : {}),
+          ...(c.markers ? { features: c.markers.map(markerToFeature) } : {}),
+        })),
+      },
+      features: this.markersSubject.value.map(markerToFeature),
     };
     return JSON.stringify(geojson, null, 2);
   }
 
-  importMarkersGeoJSON(content: string | Record<string, unknown>): { success: boolean; count: number; error?: string } {
-    try {
-      const data = typeof content === 'string' ? JSON.parse(content) : content;
-      if (!data || data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
-        return { success: false, count: 0, error: 'FeatureCollection expected' };
-      }
-
-      const newMarkers: TacticalMarker[] = [];
-      for (const f of data.features) {
-        if (!f.geometry) continue;
-        const p = f.properties || {};
-        const id = f.id ? String(f.id) : `marker-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
-
-        const m: TacticalMarker = {
-          id,
-          name: p.name || 'Imported Annotation',
-          category: p.category || 'OBJECTIVES_AREAS',
-          typeId: p.typeId || 'point_of_interest',
-          typeName: p.typeName || 'Point of interest',
-          faction: p.faction || 'NEUTRAL',
-          verification: p.verification || 'reported',
-          geometry: f.geometry,
-          symbolIcon: p.symbolIcon || 'poi',
-          description: p.description || '',
-          source: p.source || 'Imported File',
-          visible: true,
-          createdAt: p.createdAt || new Date().toISOString(),
-          lastUpdated: new Date().toISOString(),
-          scenarioId: this.activeScenarioIdSubject.value,
-          timeline: p.timeline || [],
-          attachments: p.attachments || [],
-          display: p.display || { iconSize: 'md', showLabel: true, opacity: 1, height3D: 0, remainVisibleZoomOut3D: true },
-          properties: p,
-        };
-        newMarkers.push(m);
-      }
-
-      if (newMarkers.length > 0) {
-        this.markersSubject.next([...this.markersSubject.value, ...newMarkers]);
-      }
-      return { success: true, count: newMarkers.length };
-    } catch (err: any) {
-      return { success: false, count: 0, error: err?.message || 'Parse error' };
+  /** Turns GeoJSON features into markers; unsupported geometry is skipped and counted. */
+  private featuresToMarkers(features: any[], existingIds: Set<string>): { markers: TacticalMarker[]; skipped: number } {
+    const markers: TacticalMarker[] = [];
+    let skipped = 0;
+    for (const f of features) {
+      const m = featureToMarker(f, existingIds, this.activeScenarioIdSubject.value);
+      if (m) markers.push(m);
+      else skipped++;
     }
+    return { markers, skipped };
+  }
+
+  /**
+   * Reads a GeoJSON FeatureCollection.
+   * - `merge` (Import): adds the features to the current scenario; ids that
+   *   already exist get a new id so nothing is overwritten.
+   * - `replace` (Open): the file becomes the whole scenario, including its
+   *   phases and courses of action, and the undo history starts over.
+   * Features with missing or unknown geometry are skipped and counted.
+   */
+  importMarkersGeoJSON(
+    content: string | Record<string, unknown>,
+    mode: 'merge' | 'replace' = 'merge'
+  ): { success: boolean; count: number; skipped?: number; scenarioName?: string; error?: string } {
+    let data: any;
+    try {
+      data = typeof content === 'string' ? JSON.parse(content) : content;
+    } catch (err: any) {
+      return { success: false, count: 0, error: `Not valid JSON (${err?.message || 'parse error'})` };
+    }
+    if (!data || data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
+      return { success: false, count: 0, error: 'Expected a GeoJSON FeatureCollection' };
+    }
+    if (typeof data.specopsFormat === 'number' && data.specopsFormat > MilitaryOperationsService.SCENARIO_FORMAT_VERSION) {
+      return { success: false, count: 0, error: `File was saved by a newer version (format ${data.specopsFormat})` };
+    }
+
+    const existingIds = new Set(mode === 'merge' ? this.markersSubject.value.map((m) => m.id) : []);
+    const { markers: newMarkers, skipped } = this.featuresToMarkers(flattenFeatures(data.features), existingIds);
+
+    if (mode === 'replace') {
+      this.resetSimulation();
+      this.stopPlottingRoadmap();
+      this.selectMarker(null);
+      this.missionSubject.next(this.readMission(data.specopsMission));
+      this.markersSubject.next(newMarkers);
+      this.clearHistory();
+      if (typeof data.scenarioName === 'string' && data.scenarioName) {
+        this.renameActiveScenario(data.scenarioName);
+      }
+    } else if (newMarkers.length > 0) {
+      this.addMarkers(newMarkers, `Import ${newMarkers.length} marker${newMarkers.length === 1 ? '' : 's'}`);
+    }
+    return { success: true, count: newMarkers.length, skipped, scenarioName: data.scenarioName };
+  }
+
+  /** Mission block of a scenario file, or the defaults for files without one. */
+  private readMission(raw: any): MissionState {
+    const fallback = defaultMissionState();
+    if (!raw || typeof raw !== 'object') return fallback;
+    const phases = (list: any): MissionPhase[] | undefined =>
+      Array.isArray(list)
+        ? list
+            .filter((p) => p && typeof p.name === 'string' && Number.isFinite(p.startMinutes))
+            .map((p, i) => ({
+              id: String(p.id ?? `phase-${i + 1}`),
+              name: p.name,
+              startMinutes: Math.max(0, Number(p.startMinutes)),
+              color: typeof p.color === 'string' ? p.color : PHASE_COLORS[i % PHASE_COLORS.length],
+              ...(p.notes ? { notes: String(p.notes) } : {}),
+            }))
+        : undefined;
+    const coas: CourseOfAction[] = Array.isArray(raw.coas)
+      ? raw.coas.map((c: any, i: number) => ({
+          id: String(c.id ?? `coa-${i + 1}`),
+          name: typeof c.name === 'string' ? c.name : `COA ${String.fromCharCode(65 + i)}`,
+          ...(c.notes ? { notes: String(c.notes) } : {}),
+          ...(phases(c.phases) ? { phases: phases(c.phases) } : {}),
+          ...(Array.isArray(c.features) ? { markers: this.featuresToMarkers(c.features, new Set()).markers } : {}),
+        }))
+      : fallback.coas;
+    const activeCoaId = coas.some((c) => c.id === raw.activeCoaId) ? raw.activeCoaId : coas[0]?.id ?? fallback.activeCoaId;
+    return {
+      hHour: typeof raw.hHour === 'string' && !isNaN(Date.parse(raw.hHour)) ? raw.hHour : null,
+      phases: phases(raw.phases) ?? fallback.phases,
+      coas: coas.length ? coas : fallback.coas,
+      activeCoaId,
+    };
+  }
+
+  get activeScenarioName(): string {
+    return this.scenariosSubject.value.find((s) => s.id === this.activeScenarioIdSubject.value)?.name ?? 'Scenario';
+  }
+
+  renameActiveScenario(name: string): void {
+    const id = this.activeScenarioIdSubject.value;
+    this.scenariosSubject.next(this.scenariosSubject.value.map((s) => (s.id === id ? { ...s, name } : s)));
   }
 
   // ── Backward Compatibility Aliases ────────────────────────────────────────
@@ -1046,7 +1269,7 @@ export class MilitaryOperationsService {
   }
 
   importGeoJSON(content: string | Record<string, unknown>): { success: boolean; count: number; error?: string } {
-    return this.importMarkersGeoJSON(content);
+    return this.importMarkersGeoJSON(content, 'merge');
   }
 
   generateSymbolDataUrl(sidc: string, opts?: any): string {
@@ -1057,6 +1280,186 @@ export class MilitaryOperationsService {
       size: opts?.size || 34,
       isSelected: false,
     });
+  }
+
+  // ── Undo / redo ──────────────────────────────────────────────────────────
+  // Every change to the markers or mission goes through commit(), which keeps
+  // the previous state. States are immutable arrays/objects, so a history entry
+  // is just two references.
+  private undoStack: HistoryEntry[] = [];
+  private redoStack: HistoryEntry[] = [];
+  private lastCommit = { key: '', at: 0 };
+  private historySubject = new BehaviorSubject<HistoryState>({ canUndo: false, canRedo: false, undoLabel: null, redoLabel: null });
+  public history$: Observable<HistoryState> = this.historySubject.asObservable();
+
+  /**
+   * Applies a change and records the previous state for undo. Changes with the
+   * same `coalesceKey` in quick succession (a slider drag, typing) share one step.
+   */
+  private commit(
+    markers: TacticalMarker[],
+    label: string,
+    mission: MissionState = this.missionSubject.value,
+    coalesceKey: string = label
+  ): void {
+    const now = Date.now();
+    const coalesce =
+      coalesceKey === this.lastCommit.key && now - this.lastCommit.at < HISTORY_COALESCE_MS && this.undoStack.length > 0;
+    if (coalesce) {
+      this.undoStack[this.undoStack.length - 1].label = label;
+    } else {
+      this.undoStack.push({ markers: this.markersSubject.value, mission: this.missionSubject.value, label });
+      if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
+    }
+    this.lastCommit = { key: coalesceKey, at: now };
+    this.redoStack = [];
+    if (mission !== this.missionSubject.value) this.missionSubject.next(mission);
+    if (markers !== this.markersSubject.value) this.markersSubject.next(markers);
+    this.emitHistory();
+  }
+
+  /** Reverts the last change; returns its label, or null when there is nothing to undo. */
+  undo(): string | null {
+    const entry = this.undoStack.pop();
+    if (!entry) return null;
+    this.redoStack.push({ markers: this.markersSubject.value, mission: this.missionSubject.value, label: entry.label });
+    this.restore(entry);
+    return entry.label;
+  }
+
+  redo(): string | null {
+    const entry = this.redoStack.pop();
+    if (!entry) return null;
+    this.undoStack.push({ markers: this.markersSubject.value, mission: this.missionSubject.value, label: entry.label });
+    this.restore(entry);
+    return entry.label;
+  }
+
+  clearHistory(): void {
+    this.undoStack = [];
+    this.redoStack = [];
+    this.lastCommit = { key: '', at: 0 };
+    this.emitHistory();
+  }
+
+  private restore(entry: HistoryEntry): void {
+    this.lastCommit = { key: '', at: 0 };
+    this.stopPlottingRoadmap();
+    if (entry.mission !== this.missionSubject.value) this.missionSubject.next(entry.mission);
+    this.markersSubject.next(entry.markers);
+    const sel = this.selectedMarkerIdSubject.value;
+    if (sel && !entry.markers.some((m) => m.id === sel)) this.selectedMarkerIdSubject.next(null);
+    this.emitHistory();
+  }
+
+  private emitHistory(): void {
+    this.historySubject.next({
+      canUndo: this.undoStack.length > 0,
+      canRedo: this.redoStack.length > 0,
+      undoLabel: this.undoStack[this.undoStack.length - 1]?.label ?? null,
+      redoLabel: this.redoStack[this.redoStack.length - 1]?.label ?? null,
+    });
+  }
+
+  // ── Mission: H-hour, phases, courses of action ───────────────────────────
+  private missionSubject = new BehaviorSubject<MissionState>(defaultMissionState());
+  public mission$: Observable<MissionState> = this.missionSubject.asObservable();
+
+  get mission(): MissionState {
+    return this.missionSubject.value;
+  }
+
+  private commitMission(mission: MissionState, label: string): void {
+    this.commit(this.markersSubject.value, label, mission);
+  }
+
+  setHHour(iso: string | null): void {
+    this.commitMission({ ...this.mission, hHour: iso }, iso ? 'Set H-hour' : 'Clear H-hour');
+  }
+
+  addPhase(name: string, startMinutes: number): MissionPhase {
+    const phases = this.mission.phases;
+    const phase: MissionPhase = {
+      id: `phase-${Date.now().toString(36)}`,
+      name,
+      startMinutes: Math.max(0, Math.round(startMinutes)),
+      color: PHASE_COLORS[phases.length % PHASE_COLORS.length],
+    };
+    this.commitMission({ ...this.mission, phases: sortPhases([...phases, phase]) }, `Add phase ${name}`);
+    return phase;
+  }
+
+  updatePhase(id: string, changes: Partial<Omit<MissionPhase, 'id'>>): void {
+    const phases = this.mission.phases.map((p) =>
+      p.id === id ? { ...p, ...changes, startMinutes: Math.max(0, Math.round(changes.startMinutes ?? p.startMinutes)) } : p
+    );
+    const name = phases.find((p) => p.id === id)?.name ?? 'phase';
+    this.commitMission({ ...this.mission, phases: sortPhases(phases) }, `Edit phase ${name}`);
+  }
+
+  setPhases(phases: MissionPhase[], label: string): void {
+    this.commitMission({ ...this.mission, phases: sortPhases(phases) }, label);
+  }
+
+  removePhase(id: string): void {
+    const phase = this.mission.phases.find((p) => p.id === id);
+    if (!phase) return;
+    this.commitMission({ ...this.mission, phases: this.mission.phases.filter((p) => p.id !== id) }, `Delete phase ${phase.name}`);
+  }
+
+  /** New COA. `copyCurrent` starts it from the active COA's markers and phases. */
+  addCoa(name: string, copyCurrent: boolean): CourseOfAction {
+    const coa: CourseOfAction = { id: `coa-${Date.now().toString(36)}`, name };
+    const markers = copyCurrent ? this.markersSubject.value.map((m) => ({ ...m })) : [];
+    const phases = copyCurrent ? this.mission.phases : defaultMissionState().phases;
+    // Park the active COA, then make the new one live.
+    const parked = this.mission.coas.map((c) =>
+      c.id === this.mission.activeCoaId ? { ...c, markers: this.markersSubject.value, phases: this.mission.phases } : c
+    );
+    this.resetSimulation();
+    this.commit(markers, `Add ${name}`, { ...this.mission, coas: [...parked, coa], activeCoaId: coa.id, phases });
+    this.selectMarker(null);
+    return coa;
+  }
+
+  switchCoa(id: string): void {
+    const { coas, activeCoaId } = this.mission;
+    const target = coas.find((c) => c.id === id);
+    if (!target || id === activeCoaId) return;
+    const nextCoas = coas.map((c) => {
+      if (c.id === activeCoaId) return { ...c, markers: this.markersSubject.value, phases: this.mission.phases };
+      if (c.id === id) return { id: c.id, name: c.name, ...(c.notes ? { notes: c.notes } : {}) };
+      return c;
+    });
+    this.resetSimulation();
+    this.stopPlottingRoadmap();
+    this.selectMarker(null);
+    this.commit(target.markers ?? [], `Switch to ${target.name}`, {
+      ...this.mission,
+      coas: nextCoas,
+      activeCoaId: id,
+      phases: target.phases ?? this.mission.phases,
+    });
+  }
+
+  renameCoa(id: string, name: string): void {
+    this.commitMission(
+      { ...this.mission, coas: this.mission.coas.map((c) => (c.id === id ? { ...c, name } : c)) },
+      `Rename COA to ${name}`
+    );
+  }
+
+  removeCoa(id: string): void {
+    const { coas, activeCoaId } = this.mission;
+    if (coas.length <= 1 || id === activeCoaId) return;
+    const name = coas.find((c) => c.id === id)?.name ?? 'COA';
+    this.commitMission({ ...this.mission, coas: coas.filter((c) => c.id !== id) }, `Delete ${name}`);
+  }
+
+  /** Markers of any COA: the live list for the active one, the parked copy otherwise. */
+  coaMarkers(id: string): TacticalMarker[] {
+    if (id === this.mission.activeCoaId) return this.markersSubject.value;
+    return this.mission.coas.find((c) => c.id === id)?.markers ?? [];
   }
 
   // ── Tactical Movement Roadmap & Plotting State ───────────────────────────
@@ -1087,12 +1490,7 @@ export class MilitaryOperationsService {
 
   addWaypointToUnit(markerId: string, coordinates: [number, number], name?: string, speedKmh?: number): void {
     const marker = this.markersSubject.value.find((m) => m.id === markerId);
-    if (!marker) return;
-
-    let originCoord: [number, number] = [0, 0];
-    if (marker.geometry.type === 'Point' || marker.geometry.type === 'Circle') {
-      originCoord = marker.geometry.coordinates as [number, number];
-    }
+    if (!marker || !getMarkerOrigin(marker)) return;
 
     const currentPlan: UnitMovementPlan = marker.movementPlan || {
       enabled: true,
@@ -1103,76 +1501,43 @@ export class MilitaryOperationsService {
       waypoints: [],
     };
 
-    const currentWaypoints = [...(currentPlan.waypoints || [])];
-    const prevCoord = currentWaypoints.length > 0
-      ? currentWaypoints[currentWaypoints.length - 1].coordinates
-      : originCoord;
-
-    const legDistance = calculateDistanceMeters(prevCoord, coordinates);
-    const order = currentWaypoints.length + 1;
+    const order = (currentPlan.waypoints?.length ?? 0) + 1;
     const defaultName = name || `WP ${order}: Waypoint ${order}`;
 
+    // Only store a per-leg speed when one was asked for; otherwise the leg
+    // follows the plan's speed, so changing movement mode later affects it.
     const newWaypoint: MovementWaypoint = {
       id: `wp-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       order,
       coordinates,
       name: defaultName,
-      speedKmh: speedKmh || currentPlan.speedKmh,
-      distanceFromPrevMeters: legDistance,
+      ...(speedKmh ? { speedKmh } : {}),
     };
 
-    const updatedWaypoints = [...currentWaypoints, newWaypoint];
-    const totalDistance = updatedWaypoints.reduce((sum, wp) => sum + (wp.distanceFromPrevMeters || 0), 0);
-    const speed = currentPlan.speedKmh || 4;
-    const totalHours = (totalDistance / 1000) / (speed || 1);
-    const totalMinutes = Math.round(totalHours * 60);
-
-    const updatedMarker: TacticalMarker = {
-      ...marker,
-      movementPlan: {
-        ...currentPlan,
-        enabled: true,
-        totalDistanceMeters: totalDistance,
-        totalDurationMinutes: totalMinutes,
-        waypoints: updatedWaypoints,
+    // updateMarker recomputes distances and totals.
+    this.updateMarker(
+      {
+        ...marker,
+        movementPlan: {
+          ...currentPlan,
+          enabled: true,
+          waypoints: [...(currentPlan.waypoints || []), newWaypoint],
+        },
       },
-    };
-
-    this.updateMarker(updatedMarker, `Added Waypoint: ${defaultName}`);
+      `Added Waypoint: ${defaultName}`
+    );
   }
 
   removeWaypoint(markerId: string, waypointId: string): void {
     const marker = this.markersSubject.value.find((m) => m.id === markerId);
     if (!marker || !marker.movementPlan) return;
 
-    const originCoord = (marker.geometry.type === 'Point' || marker.geometry.type === 'Circle')
-      ? (marker.geometry.coordinates as [number, number])
-      : [0, 0];
-
-    let filtered = marker.movementPlan.waypoints.filter((w) => w.id !== waypointId);
-    let prev = originCoord;
-    filtered = filtered.map((w, idx) => {
-      const dist = calculateDistanceMeters(prev, w.coordinates);
-      prev = w.coordinates;
-      return {
-        ...w,
-        order: idx + 1,
-        distanceFromPrevMeters: dist,
-      };
-    });
-
-    const totalDistance = filtered.reduce((sum, w) => sum + (w.distanceFromPrevMeters || 0), 0);
-    const speed = marker.movementPlan.speedKmh || 4;
-    const totalMinutes = Math.round(((totalDistance / 1000) / speed) * 60);
-
     this.updateMarker(
       {
         ...marker,
         movementPlan: {
           ...marker.movementPlan,
-          waypoints: filtered,
-          totalDistanceMeters: totalDistance,
-          totalDurationMinutes: totalMinutes,
+          waypoints: marker.movementPlan.waypoints.filter((w) => w.id !== waypointId),
         },
       },
       'Removed movement waypoint'
@@ -1214,8 +1579,8 @@ export class MilitaryOperationsService {
       waypoints: [],
     };
 
-    const totalMinutes = Math.round(((plan.totalDistanceMeters / 1000) / (speedKmh || 1)) * 60);
-
+    // A new movement mode applies to the whole route, so per-leg speed
+    // overrides are dropped. updateMarker recomputes the totals.
     this.updateMarker(
       {
         ...marker,
@@ -1223,7 +1588,7 @@ export class MilitaryOperationsService {
           ...plan,
           movementMode: mode,
           speedKmh,
-          totalDurationMinutes: totalMinutes,
+          waypoints: plan.waypoints.map(({ speedKmh: _legSpeed, ...wp }) => wp),
         },
       },
       `Changed movement mode to ${mode} (${speedKmh} km/h)`
@@ -1370,19 +1735,72 @@ export class MilitaryOperationsService {
   }
 
   // ── Movement Simulation Playback ──────────────────────────────────────────
-  playSimulation(): void {
-    if (this.isSimulatingSubject.value) return;
+  // Progress 0→1 spans the longest roadmap. Every unit moves on the same mission
+  // clock at its own planned speed, so a 10-minute route finishes before a
+  // 40-minute one instead of all units arriving together.
+
+  /** Length of the mission clock: the longest playable roadmap, in minutes. */
+  public simulationTotalMinutes$: Observable<number> = this.markers$.pipe(
+    map((markers) => this.computeSimulationTotalMinutes(markers))
+  );
+
+  get simulationTotalMinutes(): number {
+    return this.computeSimulationTotalMinutes(this.markersSubject.value);
+  }
+
+  get simulationProgress(): number {
+    return this.simulationProgressSubject.value;
+  }
+
+  private simulationSpeedSubject = new BehaviorSubject<number>(60);
+  /** Simulated minutes per real minute (60 = one mission minute per second). */
+  public simulationSpeed$: Observable<number> = this.simulationSpeedSubject.asObservable();
+
+  setSimulationSpeed(speed: number): void {
+    this.simulationSpeedSubject.next(Math.max(1, speed));
+  }
+
+  private computeSimulationTotalMinutes(markers: TacticalMarker[]): number {
+    let max = 0;
+    for (const m of markers) {
+      if (!m.visible || !hasPlayableRoadmap(m)) continue;
+      max = Math.max(max, planDurationMinutes(getMarkerOrigin(m)!, m.movementPlan!));
+    }
+    return max;
+  }
+
+  /** Starts playback. Returns false when no unit has a roadmap to play. */
+  playSimulation(): boolean {
+    if (this.isSimulatingSubject.value) return true;
+    if (this.simulationTotalMinutes <= 0) return false;
+
+    if (this.simulationProgressSubject.value >= 1) {
+      this.simulationProgressSubject.next(0);
+    }
+    this.stopPlottingRoadmap();
     this.isSimulatingSubject.next(true);
 
     if (this.simulationTimer) clearInterval(this.simulationTimer);
+    let last = performance.now();
     this.simulationTimer = setInterval(() => {
-      let next = this.simulationProgressSubject.value + 0.01;
+      const now = performance.now();
+      const realSeconds = (now - last) / 1000;
+      last = now;
+
+      const total = this.simulationTotalMinutes;
+      if (total <= 0) {
+        this.pauseSimulation();
+        return;
+      }
+      const simMinutes = (realSeconds * this.simulationSpeedSubject.value) / 60;
+      let next = this.simulationProgressSubject.value + simMinutes / total;
       if (next >= 1.0) {
         next = 1.0;
         this.pauseSimulation();
       }
       this.simulationProgressSubject.next(next);
-    }, 100);
+    }, 50);
+    return true;
   }
 
   pauseSimulation(): void {
