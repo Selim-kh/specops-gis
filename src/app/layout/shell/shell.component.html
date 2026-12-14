@@ -1,0 +1,793 @@
+<div class="desktop-shell" (click)="closeMenus()">
+
+  <!-- ══ HIDDEN FILE INPUT ════════════════════════════════════════ -->
+  <input type="file" #fileInput (change)="onFileSelected($event)" accept=".geojson,.json" style="display:none;" />
+
+  <!-- ══ BANNER NOTIFICATION ══════════════════════════════════════ -->
+  @if (bannerMessage(); as msg) {
+    <div class="shell-banner animate-slide-in">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#00d4ff" stroke-width="2">
+        <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+      </svg>
+      <span>{{ msg }}</span>
+    </div>
+  }
+
+  <!-- ══ TOP MENU BAR ═════════════════════════════════════════════ -->
+  <header class="menu-bar" (click)="$event.stopPropagation()">
+    <!-- Logo -->
+    <div class="app-logo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#00d4ff" stroke-width="1.8">
+        <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+      </svg>
+      <span class="logo-name">SPECOPS GIS</span>
+      <span class="logo-badge">DIRECT ACTION</span>
+    </div>
+    <div class="menu-divider"></div>
+
+    <!-- Menus -->
+    @for (menu of menus; track menu) {
+      <div class="menu-item" [class.active]="activeMenu() === menu" (click)="toggleMenu(menu)">{{ menu }}</div>
+
+      @if (activeMenu() === menu && menu === 'File') {
+        <div class="dropdown-menu" style="left:140px;">
+          <div class="menu-opt" (click)="triggerImportDialog()"><span>Import GeoJSON / Map…</span><span class="kbd">Ctrl+O</span></div>
+          <div class="menu-opt" (click)="exportMarkersGeoJSON()"><span>Export Mission Plan…</span><span class="kbd">Ctrl+E</span></div>
+          <div class="menu-sep"></div>
+          <div class="menu-opt destructive" (click)="closeMenus()"><span>Exit Session</span><span class="kbd">Alt+F4</span></div>
+        </div>
+      }
+
+      @if (activeMenu() === menu && menu === 'View') {
+        <div class="dropdown-menu" style="left:195px;">
+          <div class="menu-opt" (click)="switchEngine('2d')"><span>2D Tactical Map</span><span class="kbd">Ctrl+2</span></div>
+          <div class="menu-opt" (click)="switchEngine('3d')"><span>3D Globe</span><span class="kbd">Ctrl+3</span></div>
+          <div class="menu-sep"></div>
+          <div class="menu-opt" (click)="toggleLabels()"><span>Toggle Labels</span></div>
+          <div class="menu-opt" (click)="toggleGrid()"><span>Toggle Grid</span></div>
+        </div>
+      }
+
+      @if (activeMenu() === menu && menu === 'Scenario') {
+        <div class="dropdown-menu" style="left:250px;">
+          <div class="menu-opt" (click)="exportMarkersGeoJSON()"><span>Export All Markers</span></div>
+          <div class="menu-opt" (click)="triggerImportDialog()"><span>Import Markers</span></div>
+        </div>
+      }
+
+      @if (activeMenu() === menu && menu === 'Tools') {
+        <div class="dropdown-menu" style="left:310px;">
+          @for (tool of drawingTools; track tool.id) {
+            <div class="menu-opt" (click)="setTool(tool.id)">
+              <span [style.color]="tool.color">{{ tool.label }}</span>
+            </div>
+          }
+        </div>
+      }
+    }
+
+    <div class="menu-spacer"></div>
+
+    <!-- Engine Toggle -->
+    <div class="engine-switcher">
+      <button class="eng-btn" [class.active]="activeEngine() === '2d'" (click)="switchEngine('2d')" id="engine-2d-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M3 9h18"/></svg>
+        2D Map
+      </button>
+      <button class="eng-btn" [class.active]="activeEngine() === '3d'" (click)="switchEngine('3d')" id="engine-3d-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/><path d="M2 12h20"/></svg>
+        3D Globe
+      </button>
+    </div>
+
+    <!-- Coords Status -->
+    <div class="coords-readout">
+      <span class="coord-label">LAT</span>
+      <span class="coord-val">{{ cameraLat() }}</span>
+      <span class="coord-label">LON</span>
+      <span class="coord-val">{{ cameraLon() }}</span>
+      <span class="coord-label">Z</span>
+      <span class="coord-val">{{ cameraZoom() }}</span>
+    </div>
+  </header>
+
+  <!-- ══ TACTICAL SQUAD DEPLOYMENT & ROADMAP SIMULATION DOCK ═════ -->
+  <div class="tactical-subbar">
+    <div class="squad-quick-actions">
+      <span class="subbar-tag">SQUADS & INFANTRY:</span>
+      <button class="tactical-chip friendly" (click)="quickDeployFriendlySquad()" title="Click map to deploy Friendly Assault Squad (8 Pax)">
+        <span class="chip-icon">👥</span> + Friendly Squad
+      </button>
+      <button class="tactical-chip friendly" (click)="quickDeployFriendlySolo()" title="Click map to deploy Solo Friendly Operator / Marksman">
+        <span class="chip-icon">👤</span> + Lone Operator
+      </button>
+      <button class="tactical-chip hostile" (click)="quickDeployEnemySquad()" title="Click map to deploy Hostile Infantry Squad (8 Pax)">
+        <span class="chip-icon">👥</span> + Enemy Squad
+      </button>
+      <button class="tactical-chip hostile" (click)="quickDeployEnemySolo()" title="Click map to deploy Enemy Lone Sentry / Sniper">
+        <span class="chip-icon">🎯</span> + Enemy Sentry
+      </button>
+      <button class="tactical-chip builder" (click)="openUnitBuilder()" title="Open Custom Squad / Solo Unit Builder">
+        <span class="chip-icon">⚙️</span> Custom Builder
+      </button>
+    </div>
+
+    <!-- Active Roadmap Plotting Indicator -->
+    @if (isPlottingRoadmap()) {
+      <div class="plotting-indicator animate-pulse">
+        <span class="indicator-dot"></span>
+        <span>PLOTTING ROADMAP — Click map to add waypoints</span>
+        <button class="done-plot-btn" (click)="stopRoadmapPlotting()">Done</button>
+      </div>
+    }
+
+    <!-- Simulation Playback Controls -->
+    <div class="sim-controls">
+      <span class="subbar-tag">SIMULATION:</span>
+      @if (!isSimulating()) {
+        <button class="sim-btn play" (click)="playSimulation()" title="Play simultaneous movement simulation">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          Play
+        </button>
+      } @else {
+        <button class="sim-btn pause active" (click)="pauseSimulation()" title="Pause simulation">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+          Pause
+        </button>
+      }
+      <button class="sim-btn reset" (click)="resetSimulation()" title="Reset to start">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+      </button>
+      <input
+        type="range"
+        class="sim-scrubber"
+        min="0"
+        max="1"
+        step="0.01"
+        [value]="simulationProgress()"
+        (input)="onScrubSimulation(+$any($event.target).value)"
+        title="Scrub operational timeline"
+      />
+      <span class="sim-pct">{{ (simulationProgress() * 100).toFixed(0) }}%</span>
+    </div>
+  </div>
+
+  <!-- ══ MAIN WORKSPACE ═══════════════════════════════════════════ -->
+  <div class="workspace">
+
+    <!-- ═══ LEFT SIDEBAR (10 Collapsible Sections) ═══════════════ -->
+    <aside class="sidebar-left" (click)="$event.stopPropagation()">
+
+      <!-- Search & Filter Bar -->
+      <div class="sidebar-search-bar">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+          </svg>
+          <input
+            id="marker-search-input"
+            class="search-input"
+            type="text"
+            placeholder="Search markers…"
+            [value]="searchQuery()"
+            (input)="onSearchChange($any($event.target).value)"
+          />
+        </div>
+        <div class="filter-row">
+          <select class="filter-select" [value]="factionFilter()" (change)="onFactionFilterChange($any($event.target).value)" id="faction-filter">
+            @for (opt of factionOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+          <select class="filter-select" [value]="verificationFilter()" (change)="onVerifFilterChange($any($event.target).value)" id="verif-filter">
+            @for (opt of verifOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </div>
+      </div>
+
+      <!-- Section 1: Units & Personnel -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(0)" id="section-units">
+          <span class="section-icon">👥</span>
+          <span class="section-title">Units &amp; Personnel</span>
+          <span class="section-count">{{ markersInCategory('UNITS_PERSONNEL').length }}</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(0)">›</span>
+        </button>
+        @if (isSectionOpen(0)) {
+          <div class="section-body">
+            <div class="catalog-grid">
+              @for (item of catalog.UNITS_PERSONNEL.items; track item.typeId) {
+                <button
+                  class="catalog-btn"
+                  [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'"
+                  (click)="selectCatalogItem(item)"
+                  [title]="item.defaultDescription"
+                  [id]="'catalog-' + item.typeId"
+                >
+                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
+                  {{ item.name }}
+                </button>
+              }
+            </div>
+            @if (markersInCategory('UNITS_PERSONNEL').length > 0) {
+              <div class="marker-mini-list">
+                @for (m of markersInCategory('UNITS_PERSONNEL'); track m.id) {
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <span class="mini-name">{{ m.name }}</span>
+                    <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 2: Vehicles & Transport -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(1)" id="section-vehicles">
+          <span class="section-icon">🚗</span>
+          <span class="section-title">Vehicles &amp; Transport</span>
+          <span class="section-count">{{ markersInCategory('VEHICLES_TRANSPORT').length }}</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(1)">›</span>
+        </button>
+        @if (isSectionOpen(1)) {
+          <div class="section-body">
+            <div class="catalog-grid">
+              @for (item of catalog.VEHICLES_TRANSPORT.items; track item.typeId) {
+                <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
+                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
+                  {{ item.name }}
+                </button>
+              }
+            </div>
+            @if (markersInCategory('VEHICLES_TRANSPORT').length > 0) {
+              <div class="marker-mini-list">
+                @for (m of markersInCategory('VEHICLES_TRANSPORT'); track m.id) {
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <span class="mini-name">{{ m.name }}</span>
+                    <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 3: Positions & Infrastructure -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(2)" id="section-positions">
+          <span class="section-icon">🏢</span>
+          <span class="section-title">Positions &amp; Infrastructure</span>
+          <span class="section-count">{{ markersInCategory('POSITIONS_INFRASTRUCTURE').length }}</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(2)">›</span>
+        </button>
+        @if (isSectionOpen(2)) {
+          <div class="section-body">
+            <div class="catalog-grid">
+              @for (item of catalog.POSITIONS_INFRASTRUCTURE.items; track item.typeId) {
+                <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
+                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
+                  {{ item.name }}
+                </button>
+              }
+            </div>
+            @if (markersInCategory('POSITIONS_INFRASTRUCTURE').length > 0) {
+              <div class="marker-mini-list">
+                @for (m of markersInCategory('POSITIONS_INFRASTRUCTURE'); track m.id) {
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <span class="mini-name">{{ m.name }}</span>
+                    <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 4: Hazards & Incidents -->
+      <div class="sidebar-section hazard-section">
+        <button class="section-header" (click)="toggleSection(3)" id="section-hazards">
+          <span class="section-icon">⚠️</span>
+          <span class="section-title">Hazards &amp; Incidents</span>
+          <span class="section-count warn">{{ markersInCategory('HAZARDS_INCIDENTS').length }}</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(3)">›</span>
+        </button>
+        @if (isSectionOpen(3)) {
+          <div class="section-body">
+            <div class="hazard-disclaimer">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#f97316" stroke-width="2">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+              </svg>
+              Unverified hazards show <strong>?</strong> — do not treat as confirmed
+            </div>
+            <div class="catalog-grid">
+              @for (item of catalog.HAZARDS_INCIDENTS.items; track item.typeId) {
+                <button class="catalog-btn hazard-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
+                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
+                  {{ item.name }}
+                </button>
+              }
+            </div>
+            @if (markersInCategory('HAZARDS_INCIDENTS').length > 0) {
+              <div class="marker-mini-list">
+                @for (m of markersInCategory('HAZARDS_INCIDENTS'); track m.id) {
+                  <div class="marker-mini-row hazard-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <span class="mini-name">{{ m.name }}</span>
+                    <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 5: Objectives & Areas -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(4)" id="section-objectives">
+          <span class="section-icon">🎯</span>
+          <span class="section-title">Objectives &amp; Areas</span>
+          <span class="section-count">{{ markersInCategory('OBJECTIVES_AREAS').length }}</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(4)">›</span>
+        </button>
+        @if (isSectionOpen(4)) {
+          <div class="section-body">
+            <div class="catalog-grid">
+              @for (item of catalog.OBJECTIVES_AREAS.items; track item.typeId) {
+                <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
+                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
+                  {{ item.name }}
+                </button>
+              }
+            </div>
+            @if (markersInCategory('OBJECTIVES_AREAS').length > 0) {
+              <div class="marker-mini-list">
+                @for (m of markersInCategory('OBJECTIVES_AREAS'); track m.id) {
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <span class="mini-name">{{ m.name }}</span>
+                    <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 6: Medical & Civilian -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(5)" id="section-medical">
+          <span class="section-icon">🏥</span>
+          <span class="section-title">Medical &amp; Civilian</span>
+          <span class="section-count">{{ markersInCategory('MEDICAL_CIVILIAN').length }}</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(5)">›</span>
+        </button>
+        @if (isSectionOpen(5)) {
+          <div class="section-body">
+            <div class="catalog-grid">
+              @for (item of catalog.MEDICAL_CIVILIAN.items; track item.typeId) {
+                <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
+                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
+                  {{ item.name }}
+                </button>
+              }
+            </div>
+            @if (markersInCategory('MEDICAL_CIVILIAN').length > 0) {
+              <div class="marker-mini-list">
+                @for (m of markersInCategory('MEDICAL_CIVILIAN'); track m.id) {
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <span class="mini-name">{{ m.name }}</span>
+                    <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 7: Logistics & Support -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(6)" id="section-logistics">
+          <span class="section-icon">📦</span>
+          <span class="section-title">Logistics &amp; Support</span>
+          <span class="section-count">{{ markersInCategory('LOGISTICS_SUPPORT').length }}</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(6)">›</span>
+        </button>
+        @if (isSectionOpen(6)) {
+          <div class="section-body">
+            <div class="catalog-grid">
+              @for (item of catalog.LOGISTICS_SUPPORT.items; track item.typeId) {
+                <button class="catalog-btn" [class.active]="activeCatalogItem().typeId === item.typeId && activeTool() === 'POINT'" (click)="selectCatalogItem(item)" [title]="item.defaultDescription" [id]="'catalog-' + item.typeId">
+                  <span class="catalog-swatch" [style.background]="factionConfig[item.defaultFaction].bgColor" [style.borderColor]="factionConfig[item.defaultFaction].color"></span>
+                  {{ item.name }}
+                </button>
+              }
+            </div>
+            @if (markersInCategory('LOGISTICS_SUPPORT').length > 0) {
+              <div class="marker-mini-list">
+                @for (m of markersInCategory('LOGISTICS_SUPPORT'); track m.id) {
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                    <span class="mini-dot" [style.background]="getFactionColor(m.faction)"></span>
+                    <span class="mini-name">{{ m.name }}</span>
+                    <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 8: Drawing Tools -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(7)" id="section-drawing-tools">
+          <span class="section-icon">✏️</span>
+          <span class="section-title">Drawing Tools</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(7)">›</span>
+        </button>
+        @if (isSectionOpen(7)) {
+          <div class="section-body">
+            @for (tool of drawingTools; track tool.id) {
+              <button
+                class="tool-row-btn"
+                [class.active]="activeTool() === tool.id"
+                (click)="setTool(tool.id)"
+                [id]="'tool-' + tool.id"
+              >
+                <span class="tool-dot" [style.background]="tool.color"></span>
+                <div class="tool-info">
+                  <span class="tool-label" [style.color]="activeTool() === tool.id ? tool.color : ''">{{ tool.label }}</span>
+                  <span class="tool-desc">{{ tool.desc }}</span>
+                </div>
+                @if (activeTool() === tool.id) {
+                  <span class="tool-active-badge">ACTIVE</span>
+                }
+              </button>
+            }
+
+            <div class="display-options-panel">
+              <div class="dopt-label">Display Options</div>
+              <div class="dopt-row">
+                <span class="dopt-name">Icon Size</span>
+                <div class="icon-size-group">
+                  <button class="sz-btn" [class.active]="displayOptions().iconSize === 'sm'" (click)="setIconSize('sm')" id="icon-size-sm">S</button>
+                  <button class="sz-btn" [class.active]="displayOptions().iconSize === 'md'" (click)="setIconSize('md')" id="icon-size-md">M</button>
+                  <button class="sz-btn" [class.active]="displayOptions().iconSize === 'lg'" (click)="setIconSize('lg')" id="icon-size-lg">L</button>
+                </div>
+              </div>
+              <div class="dopt-row">
+                <span class="dopt-name">Labels</span>
+                <button class="toggle-btn" [class.on]="displayOptions().showLabels" (click)="toggleLabels()" id="toggle-labels">
+                  {{ displayOptions().showLabels ? 'ON' : 'OFF' }}
+                </button>
+              </div>
+              <div class="dopt-row">
+                <span class="dopt-name">Grid</span>
+                <button class="toggle-btn" [class.on]="displayOptions().showGrid" (click)="toggleGrid()" id="toggle-grid">
+                  {{ displayOptions().showGrid ? 'ON' : 'OFF' }}
+                </button>
+              </div>
+              <div class="dopt-row col">
+                <span class="dopt-name">Opacity: {{ (displayOptions().opacity * 100).toFixed(0) }}%</span>
+                <input type="range" min="0.2" max="1" step="0.05" [value]="displayOptions().opacity" (input)="setOpacity(+$any($event.target).value)" class="opacity-slider" id="opacity-slider" />
+              </div>
+            </div>
+          </div>
+        }
+      </div>
+
+      <!-- Section 9: Layers (Category Visibility) -->
+      <div class="sidebar-section">
+        <button class="section-header" (click)="toggleSection(8)" id="section-layers">
+          <span class="section-icon">🗺️</span>
+          <span class="section-title">Layers</span>
+          <span class="section-chevron" [class.open]="isSectionOpen(8)">›</span>
+        </button>
+        @if (isSectionOpen(8)) {
+          <div class="section-body">
+            @for (layerCat of layerCategories; track layerCat.key) {
+              <div class="layer-toggle-row" [id]="'layer-' + layerCat.key">
+                <span class="layer-icon">{{ layerCat.icon }}</span>
+                <span class="layer-name">{{ layerCat.label }}</span>
+                <span class="layer-cnt">{{ markersInCategory(layerCat.key).length }}</span>
+                <button class="vis-toggle" [class.on]="isCategoryVisible(layerCat.key)" (click)="toggleCategoryLayer(layerCat.key)">
+                  @if (isCategoryVisible(layerCat.key)) {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  } @else {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                  }
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Section 10: Object Details Panel -->
+      <div class="sidebar-section object-details-section">
+        <button class="section-header" (click)="toggleSection(9)" id="section-object-details">
+          <span class="section-icon">📋</span>
+          <span class="section-title">Object Details</span>
+          @if (selectedMarker()) {
+            <span class="section-selected-badge">1 Selected</span>
+          }
+          <span class="section-chevron" [class.open]="isSectionOpen(9)">›</span>
+        </button>
+
+        @if (isSectionOpen(9)) {
+          <div class="section-body">
+            @if (!selectedMarker()) {
+              <div class="no-selection-hint">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="#484f58" stroke-width="1.5">
+                  <path d="M5 3l14 9-7 1-4 6z"/>
+                </svg>
+                <p>Click a marker on the map or in a section list above to inspect its details here.</p>
+              </div>
+            }
+
+            @if (selectedMarker(); as m) {
+              <div class="details-panel">
+
+                <!-- Name (Editable) -->
+                <div class="detail-field">
+                  <label class="detail-label">Name</label>
+                  <input class="detail-input" type="text" [value]="editingName()" (input)="editingName.set($any($event.target).value)" id="detail-name-input" />
+                </div>
+
+                <!-- Category & Symbol -->
+                <div class="detail-row">
+                  <div class="detail-tag" [style.background]="getFactionBg(m.faction)" [style.color]="getFactionColor(m.faction)" [style.borderColor]="getFactionColor(m.faction)">
+                    {{ getFactionLabel(m.faction) }}
+                  </div>
+                  <div class="detail-tag" [style.background]="getVerifBadgeBg(m.verification)" [style.color]="getVerifColor(m.verification)">
+                    {{ getVerifIcon(m.verification) }} {{ getVerifLabel(m.verification) }}
+                  </div>
+                </div>
+
+                <!-- Faction Selector -->
+                <div class="detail-field">
+                  <label class="detail-label">Faction / Status</label>
+                  <div class="faction-btn-group">
+                    <button class="faction-btn" [class.active]="m.faction === 'FRIENDLY'" (click)="setFaction('FRIENDLY')" id="faction-friendly" style="--fc:#00d4ff">Friendly</button>
+                    <button class="faction-btn" [class.active]="m.faction === 'HOSTILE'" (click)="setFaction('HOSTILE')" id="faction-hostile" style="--fc:#ef4444">Hostile</button>
+                    <button class="faction-btn" [class.active]="m.faction === 'NEUTRAL'" (click)="setFaction('NEUTRAL')" id="faction-neutral" style="--fc:#9ca3af">Neutral</button>
+                    <button class="faction-btn" [class.active]="m.faction === 'UNKNOWN_UNVERIFIED'" (click)="setFaction('UNKNOWN_UNVERIFIED')" id="faction-unknown" style="--fc:#facc15">Unknown</button>
+                    <button class="faction-btn" [class.active]="m.faction === 'HAZARD_WARNING'" (click)="setFaction('HAZARD_WARNING')" id="faction-hazard" style="--fc:#f97316">Hazard</button>
+                    <button class="faction-btn" [class.active]="m.faction === 'OBJECTIVE'" (click)="setFaction('OBJECTIVE')" id="faction-objective" style="--fc:#a855f7">Objective</button>
+                    <button class="faction-btn" [class.active]="m.faction === 'MEDICAL_SAFETY'" (click)="setFaction('MEDICAL_SAFETY')" id="faction-medical" style="--fc:#22c55e">Medical</button>
+                  </div>
+                </div>
+
+                <!-- Verification -->
+                <div class="detail-field">
+                  <label class="detail-label">Verification</label>
+                  <div class="verif-btn-group">
+                    <button class="verif-btn" [class.active]="m.verification === 'unverified'" (click)="setVerification('unverified')" id="verif-unverified" style="--vc:#facc15">? Unverified</button>
+                    <button class="verif-btn" [class.active]="m.verification === 'reported'" (click)="setVerification('reported')" id="verif-reported" style="--vc:#f97316">! Reported</button>
+                    <button class="verif-btn" [class.active]="m.verification === 'confirmed'" (click)="setVerification('confirmed')" id="verif-confirmed" style="--vc:#22c55e">✓ Confirmed</button>
+                    <button class="verif-btn" [class.active]="m.verification === 'resolved'" (click)="setVerification('resolved')" id="verif-resolved" style="--vc:#9ca3af">✕ Resolved</button>
+                  </div>
+                </div>
+
+                <!-- Coordinates -->
+                <div class="detail-field">
+                  <label class="detail-label">Coordinates</label>
+                  <div class="detail-static">{{ getMarkerCoordsDisplay(m) }}</div>
+                </div>
+
+                <!-- Description (Editable) -->
+                <div class="detail-field">
+                  <label class="detail-label">Description</label>
+                  <textarea class="detail-textarea" [value]="editingDescription()" (input)="editingDescription.set($any($event.target).value)" rows="3" id="detail-description-input"></textarea>
+                </div>
+
+                <!-- Source (Editable) -->
+                <div class="detail-field">
+                  <label class="detail-label">Intelligence Source</label>
+                  <input class="detail-input" type="text" [value]="editingSource()" (input)="editingSource.set($any($event.target).value)" id="detail-source-input" />
+                </div>
+
+                <!-- Last Updated -->
+                <div class="detail-field">
+                  <label class="detail-label">Last Updated</label>
+                  <div class="detail-static muted">{{ m.lastUpdated | date:'yyyy-MM-dd HH:mm:ss' }}</div>
+                </div>
+
+                <!-- Visibility Toggle -->
+                <div class="detail-field inline">
+                  <label class="detail-label">Visible on Map</label>
+                  <button class="toggle-btn" [class.on]="m.visible" (click)="toggleMarkerVisibility()" id="detail-visibility-toggle">
+                    {{ m.visible ? 'VISIBLE' : 'HIDDEN' }}
+                  </button>
+                </div>
+
+                <!-- Unit Composition Card (for Squads, Teams, Solo Infantry, Sentries) -->
+                @if (m.unitComposition || m.typeId === 'squad' || m.typeId === 'individual_unit' || m.typeId === 'patrol_group') {
+                  <div class="roadmap-card">
+                    <div class="card-header">
+                      <span class="card-icon">👥</span>
+                      <span class="card-title">UNIT COMPOSITION</span>
+                      <span class="headcount-badge">{{ m.unitComposition?.headcount || (m.typeId === 'squad' ? 8 : 1) }} PAX</span>
+                    </div>
+                    <div class="unit-comp-grid">
+                      <div class="comp-item">
+                        <span class="comp-label">CALLSIGN:</span>
+                        <span class="comp-val">{{ m.unitComposition?.callsign || m.properties['callsign'] || m.name }}</span>
+                      </div>
+                      <div class="comp-item">
+                        <span class="comp-label">PRIMARY WEAPON:</span>
+                        <span class="comp-val">{{ m.unitComposition?.primaryWeapon || m.properties['primaryWeapon'] || 'M4A1 / AK-12' }}</span>
+                      </div>
+                      @if (m.unitComposition?.leaderName) {
+                        <div class="comp-item">
+                          <span class="comp-label">TEAM LEADER:</span>
+                          <span class="comp-val">{{ m.unitComposition?.leaderName }}</span>
+                        </div>
+                      }
+                    </div>
+                  </div>
+                }
+
+                <!-- Tactical Movement Roadmap Card -->
+                <div class="roadmap-card">
+                  <div class="card-header">
+                    <span class="card-icon">📍</span>
+                    <span class="card-title">TACTICAL MOVEMENT ROADMAP</span>
+                    <span class="wp-count-badge">{{ m.movementPlan?.waypoints?.length || 0 }} WAYPOINTS</span>
+                  </div>
+
+                  <!-- Roadmap Actions -->
+                  <div class="roadmap-actions-row">
+                    <button
+                      class="roadmap-btn"
+                      [class.plotting]="isPlottingRoadmap() === m.id"
+                      (click)="toggleRoadmapPlotting(m.id)"
+                      id="plot-roadmap-btn"
+                    >
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+                      </svg>
+                      {{ isPlottingRoadmap() === m.id ? 'FINISH PLOTTING' : 'PLOT ROADMAP ON MAP' }}
+                    </button>
+                    @if (m.movementPlan?.waypoints?.length) {
+                      <button class="roadmap-clear-btn" (click)="clearRoadmap(m.id)" title="Clear all waypoints">
+                        Clear
+                      </button>
+                    }
+                  </div>
+
+                  <!-- Movement Mode & Speed -->
+                  <div class="roadmap-mode-row">
+                    <label class="detail-label">Movement Mode</label>
+                    <div class="mode-chips">
+                      <button
+                        class="mode-chip"
+                        [class.active]="m.movementPlan?.movementMode === 'FOOT_PATROL'"
+                        (click)="setMovementMode(m.id, 'FOOT_PATROL', 4)"
+                      >
+                        🚶 Patrol (4 km/h)
+                      </button>
+                      <button
+                        class="mode-chip"
+                        [class.active]="m.movementPlan?.movementMode === 'COVERT_STALK'"
+                        (click)="setMovementMode(m.id, 'COVERT_STALK', 1.5)"
+                      >
+                        🥷 Stalk (1.5 km/h)
+                      </button>
+                      <button
+                        class="mode-chip"
+                        [class.active]="m.movementPlan?.movementMode === 'TACTICAL_RUSH'"
+                        (click)="setMovementMode(m.id, 'TACTICAL_RUSH', 10)"
+                      >
+                        🏃 Rush (10 km/h)
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Roadmap Summary Stats -->
+                  @if (m.movementPlan?.waypoints?.length) {
+                    <div class="roadmap-stats">
+                      <div class="stat-box">
+                        <span class="stat-num">{{ ((m.movementPlan?.totalDistanceMeters || 0) / 1000).toFixed(2) }} km</span>
+                        <span class="stat-label">TOTAL DISTANCE</span>
+                      </div>
+                      <div class="stat-box">
+                        <span class="stat-num">~{{ m.movementPlan?.totalDurationMinutes || 0 }} min</span>
+                        <span class="stat-label">ESTIMATED TIME</span>
+                      </div>
+                    </div>
+
+                    <!-- Waypoint List -->
+                    <div class="waypoint-list">
+                      @for (wp of m.movementPlan?.waypoints; track wp.id) {
+                        <div class="wp-item">
+                          <span class="wp-badge">{{ wp.order }}</span>
+                          <div class="wp-info">
+                            <span class="wp-name">{{ wp.name }}</span>
+                            <span class="wp-sub">+{{ wp.distanceFromPrevMeters || 0 }}m leg • {{ wp.instruction || 'Advance on azimuth' }}</span>
+                          </div>
+                          <button class="wp-del" (click)="removeWaypoint(m.id, wp.id)" title="Remove waypoint">✕</button>
+                        </div>
+                      }
+                    </div>
+                  } @else {
+                    <div class="roadmap-empty">
+                      <span>No waypoints planned yet.</span>
+                      <p>Click "PLOT ROADMAP ON MAP" then click along your operational route.</p>
+                    </div>
+                  }
+                </div>
+
+                <!-- 3D Settings -->
+                <div class="detail-field">
+                  <label class="detail-label">3D Elevation Offset (m)</label>
+                  <input class="detail-input" type="number" min="0" max="10000" step="10" [value]="m.display.height3D" (change)="updateHeight3D(+$any($event.target).value)" id="detail-height-3d" />
+                </div>
+
+                <!-- Timeline -->
+                @if (m.timeline && m.timeline.length > 0) {
+                  <div class="detail-field">
+                    <label class="detail-label">Activity Timeline</label>
+                    <div class="timeline-list">
+                      @for (entry of m.timeline; track entry.id) {
+                        <div class="timeline-entry">
+                          <div class="tl-dot"></div>
+                          <div class="tl-content">
+                            <span class="tl-time">{{ entry.timestamp | date:'HH:mm' }}</span>
+                            <span class="tl-action">{{ entry.action }}</span>
+                            <span class="tl-author">{{ entry.author }}</span>
+                            <p class="tl-summary">{{ entry.summary }}</p>
+                          </div>
+                        </div>
+                      }
+                    </div>
+                  </div>
+                }
+
+                <!-- Action Buttons -->
+                <div class="detail-actions">
+                  <button class="act-btn primary" (click)="saveSelectedMarkerEdits()" id="detail-save-btn">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                    Save
+                  </button>
+                  <button class="act-btn secondary" (click)="centerOnMarker(m)" id="detail-center-btn">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9"/></svg>
+                    Center
+                  </button>
+                  <button class="act-btn secondary" (click)="duplicateSelectedMarker()" id="detail-duplicate-btn">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    Duplicate
+                  </button>
+                  <button class="act-btn danger" (click)="deleteSelectedMarker()" id="detail-delete-btn">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                    Delete
+                  </button>
+                </div>
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+    </aside>
+
+    <!-- ═══ MAP VIEWPORT (router outlet) ════════════════════════ -->
+    <main class="map-main">
+      <router-outlet />
+    </main>
+
+  </div><!-- /workspace -->
+</div><!-- /desktop-shell -->

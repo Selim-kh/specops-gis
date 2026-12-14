@@ -1,0 +1,168 @@
+{
+  "type": "FeatureCollection",
+  "scenarioName": "Exercise Shadow Dagger (SpecOps)",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "sample-sof-oda",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [24.18, 56.93]
+      },
+      "properties": {
+        "name": "ODA 531 / Team Dagger",
+        "category": "SPECIAL_FORCES",
+        "callsign": "DAGGER 1-1",
+        "equipment": "Suppressed M4A1, Breaching Shotgun, Thermal NVGs",
+        "strength": "6 Operators",
+        "notes": "Direct action assault element moving to ORP.",
+        "symbol": {
+          "sidc": "SFGPUUSF---A---",
+          "affiliation": "FRIENDLY",
+          "echelon": "TEAM",
+          "size": 34
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "sample-sof-sniper",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [24.22, 56.945]
+      },
+      "properties": {
+        "name": "Sniper Overwatch 'Hawkeye'",
+        "category": "SPECIAL_FORCES",
+        "callsign": "HAWKEYE",
+        "equipment": "Barrett MRAD .338 Lapua",
+        "strength": "2 Operators",
+        "notes": "Overwatching hostile compound north side.",
+        "symbol": {
+          "sidc": "SFGPUCIS---A---",
+          "affiliation": "FRIENDLY",
+          "echelon": "TEAM",
+          "size": 32
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "sample-target-compound",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [24.25, 56.96]
+      },
+      "properties": {
+        "name": "TARGET COMPOUND 'VIPER'",
+        "category": "TARGET_HVT",
+        "targetName": "HVT Terrorist Cell Leader",
+        "notes": "High Value Target compound. Heavily fortified.",
+        "symbol": {
+          "sidc": "SHGPUH-----A---",
+          "affiliation": "HOSTILE",
+          "customType": "HVT",
+          "size": 40
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "sample-ied-hazard",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [24.22, 56.96]
+      },
+      "properties": {
+        "name": "ROADSIDE IED HAZARD",
+        "category": "BOMB_HAZARD",
+        "threatType": "152mm HE Shell Command Wire IED",
+        "status": "ACTIVE HAZARD — DO NOT APPROACH",
+        "notes": "Suspected culvert explosive charge.",
+        "symbol": {
+          "sidc": "SHGPUCE----A---",
+          "affiliation": "HOSTILE",
+          "customType": "BOMB",
+          "size": 36
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "sample-exfil-lz",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [24.30, 56.98]
+      },
+      "properties": {
+        "name": "PRIMARY EXFIL (LZ EAGLE)",
+        "category": "EXFIL_POINT",
+        "callsign": "LZ EAGLE",
+        "extractionAsset": "2x MH-60M Blackhawk (Night Stalkers)",
+        "signalCode": "Violet Smoke & IR Beacon",
+        "notes": "Primary helicopter extraction landing pad.",
+        "symbol": {
+          "sidc": "SFGPUUS----A---",
+          "affiliation": "FRIENDLY",
+          "customType": "EXFIL_PRIMARY",
+          "size": 40
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "sample-escape-route",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [24.25, 56.96],
+          [24.27, 56.97],
+          [24.285, 56.975],
+          [24.30, 56.98]
+        ]
+      },
+      "properties": {
+        "name": "PRIMARY ESCAPE ROUTE 'TITAN'",
+        "category": "ESCAPE_ROUTE",
+        "routeType": "Fast Tactical Egress Corridor",
+        "style": {
+          "strokeColor": "#f59e0b",
+          "strokeWidth": 4,
+          "strokeDash": [8, 4],
+          "arrowEnd": true,
+          "textLabel": ">>> ESCAPE ROUTE TITAN >>>",
+          "textColor": "#f59e0b"
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "sample-hot-enemy-zone",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [24.23, 56.95],
+            [24.27, 56.95],
+            [24.275, 56.97],
+            [24.235, 56.97],
+            [24.23, 56.95]
+          ]
+        ]
+      },
+      "properties": {
+        "name": "HOT ENEMY ZONE (OVERWATCH)",
+        "category": "HOT_ZONE",
+        "threatLevel": "CRITICAL / WEAPONS FREE",
+        "style": {
+          "strokeColor": "#ef4444",
+          "strokeWidth": 3,
+          "strokeDash": [6, 4],
+          "fillColor": "rgba(239, 68, 68, 0.25)",
+          "textLabel": "HOT ENEMY ZONE (DANGER)",
+          "textColor": "#ef4444"
+        }
+      }
+    }
+  ]
+}

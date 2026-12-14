@@ -1,0 +1,593 @@
+@use 'tokens' as *;
+
+// ── Global reset & base ──────────────────────────────────────
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: $color-bg-base;
+  color: $color-text-primary;
+  font-family: $font-ui;
+  font-size: $text-base;
+  font-weight: $weight-regular;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+a { color: $color-accent; text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: $color-bg-surface; }
+::-webkit-scrollbar-thumb { background: $color-border-accent; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: $color-text-muted; }
+
+// ── Desktop Shell Layout ─────────────────────────────────────
+
+.desktop-shell {
+  display: grid;
+  height: 100vh;
+  width: 100vw;
+  grid-template-rows: $menu-bar-height $toolbar-height 1fr $status-bar-height;
+  grid-template-columns: $sidebar-width 1fr $inspector-width;
+  grid-template-areas:
+    "menubar   menubar   menubar"
+    "toolbar   toolbar   toolbar"
+    "sidebar   viewport  inspector"
+    "statusbar statusbar statusbar";
+  background: $color-bg-base;
+}
+
+// ── Menu Bar ─────────────────────────────────────────────────
+
+.menu-bar {
+  grid-area: menubar;
+  display: flex;
+  align-items: center;
+  background: $color-bg-surface;
+  border-bottom: 1px solid $color-border;
+  padding: 0 $sp-2;
+  z-index: $z-menubar;
+  gap: $sp-1;
+
+  .app-logo {
+    display: flex;
+    align-items: center;
+    gap: $sp-2;
+    padding: 0 $sp-3;
+    color: $color-accent;
+    font-weight: $weight-semibold;
+    font-size: $text-sm;
+    letter-spacing: 0.5px;
+
+    svg { width: 18px; height: 18px; }
+  }
+
+  .menu-divider {
+    width: 1px;
+    height: 18px;
+    background: $color-border;
+    margin: 0 $sp-1;
+  }
+
+  .menu-item {
+    padding: $sp-1 $sp-3;
+    font-size: $text-sm;
+    color: $color-text-secondary;
+    border-radius: $radius-sm;
+    cursor: pointer;
+    transition: background $transition-fast, color $transition-fast;
+    white-space: nowrap;
+
+    &:hover {
+      background: $color-bg-hover;
+      color: $color-text-primary;
+    }
+
+    &.active {
+      background: $color-bg-active;
+      color: $color-text-primary;
+    }
+  }
+
+  .spacer { flex: 1; }
+
+  .engine-toggle {
+    display: flex;
+    background: $color-bg-base;
+    border: 1px solid $color-border;
+    border-radius: $radius-md;
+    overflow: hidden;
+    margin-right: $sp-2;
+
+    button {
+      padding: 3px $sp-3;
+      font-size: $text-xs;
+      font-family: $font-ui;
+      font-weight: $weight-medium;
+      background: transparent;
+      border: none;
+      color: $color-text-secondary;
+      cursor: pointer;
+      transition: all $transition-fast;
+      letter-spacing: 0.3px;
+
+      &.active {
+        background: $color-accent;
+        color: #000;
+        font-weight: $weight-semibold;
+      }
+
+      &:not(.active):hover {
+        background: $color-bg-hover;
+        color: $color-text-primary;
+      }
+    }
+  }
+}
+
+// ── Toolbar ──────────────────────────────────────────────────
+
+.toolbar {
+  grid-area: toolbar;
+  display: flex;
+  align-items: center;
+  background: $color-bg-elevated;
+  border-bottom: 1px solid $color-border;
+  padding: 0 $sp-3;
+  gap: $sp-1;
+  z-index: $z-toolbar;
+
+  .toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 $sp-2;
+    border-right: 1px solid $color-border;
+
+    &:last-child { border-right: none; }
+  }
+
+  .toolbar-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: $radius-sm;
+    color: $color-text-secondary;
+    cursor: pointer;
+    transition: all $transition-fast;
+    position: relative;
+
+    svg { width: 16px; height: 16px; }
+
+    &:hover {
+      background: $color-bg-hover;
+      color: $color-text-primary;
+      border-color: $color-border;
+    }
+
+    &.active {
+      background: $color-accent-glow;
+      color: $color-accent;
+      border-color: rgba(0, 212, 255, 0.3);
+    }
+
+    &[disabled] {
+      opacity: 0.3;
+      cursor: not-allowed;
+    }
+
+    // Tooltip
+    &::after {
+      content: attr(data-tooltip);
+      position: absolute;
+      bottom: -28px;
+      left: 50%;
+      transform: translateX(-50%);
+      white-space: nowrap;
+      background: $color-bg-elevated;
+      border: 1px solid $color-border;
+      color: $color-text-primary;
+      font-size: $text-xs;
+      padding: 2px $sp-2;
+      border-radius: $radius-sm;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity $transition-fast;
+      z-index: $z-dropdown;
+    }
+
+    &:hover::after {
+      opacity: 1;
+    }
+  }
+
+  .toolbar-separator {
+    width: 1px;
+    height: 24px;
+    background: $color-border;
+    margin: 0 $sp-1;
+  }
+}
+
+// ── Sidebar ──────────────────────────────────────────────────
+
+.sidebar {
+  grid-area: sidebar;
+  display: flex;
+  flex-direction: column;
+  background: $color-bg-surface;
+  border-right: 1px solid $color-border;
+  overflow: hidden;
+  z-index: $z-panel;
+
+  .sidebar-tabs {
+    display: flex;
+    background: $color-bg-base;
+    border-bottom: 1px solid $color-border;
+
+    .sidebar-tab {
+      flex: 1;
+      padding: $sp-2 0;
+      font-size: $text-xs;
+      font-weight: $weight-medium;
+      color: $color-text-muted;
+      text-align: center;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      transition: all $transition-fast;
+      letter-spacing: 0.3px;
+
+      &:hover { color: $color-text-secondary; }
+      &.active {
+        color: $color-accent;
+        border-bottom-color: $color-accent;
+      }
+    }
+  }
+
+  .sidebar-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: $sp-2 0;
+  }
+}
+
+// ── Layer Tree ───────────────────────────────────────────────
+
+.layer-group {
+  &__header {
+    display: flex;
+    align-items: center;
+    padding: $sp-1 $sp-3;
+    cursor: pointer;
+    gap: $sp-2;
+    font-size: $text-xs;
+    font-weight: $weight-semibold;
+    color: $color-text-secondary;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    transition: background $transition-fast;
+
+    &:hover { background: $color-bg-hover; }
+
+    .chevron {
+      width: 12px;
+      height: 12px;
+      transition: transform $transition-fast;
+      &.open { transform: rotate(90deg); }
+    }
+
+    .group-name { flex: 1; }
+  }
+
+  &__layers {
+    padding: $sp-1 0;
+  }
+}
+
+.layer-item {
+  display: flex;
+  align-items: center;
+  padding: $sp-1 $sp-3 $sp-1 ($sp-3 + 16px);
+  gap: $sp-2;
+  cursor: pointer;
+  transition: background $transition-fast;
+  font-size: $text-sm;
+  color: $color-text-secondary;
+
+  &:hover { background: $color-bg-hover; }
+  &.selected { background: $color-bg-active; color: $color-text-primary; }
+
+  .layer-visibility {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    cursor: pointer;
+    color: $color-text-muted;
+    &.visible { color: $color-accent; }
+  }
+
+  .layer-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+
+  .layer-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .layer-engine-badge {
+    font-size: 9px;
+    font-weight: $weight-semibold;
+    padding: 1px 4px;
+    border-radius: 2px;
+    letter-spacing: 0.3px;
+    background: $color-bg-active;
+    color: $color-text-muted;
+
+    &.badge-2d { background: rgba(0, 212, 255, 0.1); color: $color-accent-muted; }
+    &.badge-3d { background: rgba(245, 158, 11, 0.1); color: $color-warning; }
+    &.badge-both { background: rgba(34, 197, 94, 0.1); color: $color-success; }
+  }
+}
+
+// ── Viewport (Map Canvas Area) ───────────────────────────────
+
+.viewport {
+  grid-area: viewport;
+  position: relative;
+  overflow: hidden;
+  background: $color-bg-base;
+
+  .map-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .viewport-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: $sp-4;
+    color: $color-text-muted;
+
+    .placeholder-icon {
+      width: 64px;
+      height: 64px;
+      opacity: 0.3;
+    }
+
+    .placeholder-text {
+      font-size: $text-md;
+      font-weight: $weight-medium;
+    }
+
+    .placeholder-sub {
+      font-size: $text-sm;
+      color: $color-text-muted;
+    }
+  }
+
+  // Map overlay controls (zoom buttons, compass, etc.)
+  .map-controls {
+    position: absolute;
+    right: $sp-4;
+    bottom: $sp-6;
+    display: flex;
+    flex-direction: column;
+    gap: $sp-1;
+    z-index: $z-panel;
+
+    .map-ctrl-btn {
+      width: 32px;
+      height: 32px;
+      background: $color-bg-elevated;
+      border: 1px solid $color-border;
+      border-radius: $radius-sm;
+      color: $color-text-secondary;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all $transition-fast;
+      box-shadow: $shadow-panel;
+
+      &:hover {
+        background: $color-bg-hover;
+        color: $color-text-primary;
+        border-color: $color-border-accent;
+      }
+
+      svg { width: 14px; height: 14px; }
+    }
+  }
+
+  // Coordinate display overlay
+  .coordinate-overlay {
+    position: absolute;
+    left: $sp-3;
+    bottom: $sp-3;
+    background: rgba(13, 17, 23, 0.85);
+    border: 1px solid $color-border;
+    border-radius: $radius-sm;
+    padding: $sp-1 $sp-3;
+    font-family: $font-mono;
+    font-size: $text-xs;
+    color: $color-text-secondary;
+    backdrop-filter: blur(4px);
+    z-index: $z-panel;
+    pointer-events: none;
+
+    span { color: $color-accent; }
+  }
+}
+
+// ── Inspector Panel ──────────────────────────────────────────
+
+.inspector {
+  grid-area: inspector;
+  display: flex;
+  flex-direction: column;
+  background: $color-bg-surface;
+  border-left: 1px solid $color-border;
+  overflow: hidden;
+  z-index: $z-panel;
+
+  .inspector-header {
+    padding: $sp-2 $sp-3;
+    font-size: $text-xs;
+    font-weight: $weight-semibold;
+    color: $color-text-secondary;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    border-bottom: 1px solid $color-border;
+  }
+
+  .inspector-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: $sp-3;
+  }
+
+  .property-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: $sp-1 0;
+    font-size: $text-sm;
+    border-bottom: 1px solid rgba(48, 55, 63, 0.5);
+
+    .prop-label { color: $color-text-muted; }
+    .prop-value { color: $color-text-primary; font-family: $font-mono; font-size: $text-xs; }
+  }
+}
+
+// ── Status Bar ───────────────────────────────────────────────
+
+.status-bar {
+  grid-area: statusbar;
+  display: flex;
+  align-items: center;
+  background: $color-bg-surface;
+  border-top: 1px solid $color-border;
+  padding: 0 $sp-3;
+  gap: $sp-4;
+  font-size: $text-xs;
+  font-family: $font-mono;
+  color: $color-text-muted;
+  z-index: $z-toolbar;
+
+  .status-item {
+    display: flex;
+    align-items: center;
+    gap: $sp-1;
+    color: $color-text-secondary;
+
+    &::after {
+      content: '|';
+      margin-left: $sp-3;
+      color: $color-border;
+    }
+    &:last-child::after { display: none; }
+
+    .status-label { color: $color-text-muted; }
+    .status-value { color: $color-text-secondary; }
+    .status-accent { color: $color-accent; }
+  }
+
+  .spacer { flex: 1; }
+
+  .engine-indicator {
+    display: flex;
+    align-items: center;
+    gap: $sp-1;
+    font-weight: $weight-semibold;
+    letter-spacing: 0.3px;
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: $color-success;
+      animation: pulseGlow 2.5s ease-in-out infinite;
+    }
+
+    &.engine-3d .dot { background: $color-warning; }
+  }
+}
+
+// ── Dropdown Menus ───────────────────────────────────────────
+
+.dropdown-menu {
+  position: absolute;
+  background: $color-bg-elevated;
+  border: 1px solid $color-border;
+  border-radius: $radius-md;
+  box-shadow: $shadow-dropdown;
+  min-width: 180px;
+  z-index: $z-dropdown;
+  animation: slideInDown $transition-normal forwards;
+  overflow: hidden;
+
+  .menu-option {
+    display: flex;
+    align-items: center;
+    gap: $sp-3;
+    padding: $sp-2 $sp-3;
+    font-size: $text-sm;
+    color: $color-text-secondary;
+    cursor: pointer;
+    transition: background $transition-fast, color $transition-fast;
+
+    &:hover {
+      background: $color-bg-hover;
+      color: $color-text-primary;
+    }
+
+    &.destructive:hover { color: $color-danger; }
+
+    .shortcut {
+      margin-left: auto;
+      font-size: $text-xs;
+      color: $color-text-muted;
+      font-family: $font-mono;
+    }
+  }
+
+  .menu-separator {
+    height: 1px;
+    background: $color-border;
+    margin: $sp-1 0;
+  }
+}
+
+// ── Utilities ────────────────────────────────────────────────
+
+.text-accent   { color: $color-accent; }
+.text-muted    { color: $color-text-muted; }
+.text-warning  { color: $color-warning; }
+.text-danger   { color: $color-danger; }
+.text-success  { color: $color-success; }
+.text-mono     { font-family: $font-mono; }
+.hidden        { display: none !important; }
+.flex-1        { flex: 1; }
+.flex          { display: flex; }
+.items-center  { align-items: center; }
+.gap-2         { gap: $sp-2; }
