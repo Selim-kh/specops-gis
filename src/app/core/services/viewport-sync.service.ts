@@ -27,6 +27,9 @@ export interface FlyToRequest {
   lat: number;
   lon: number;
   zoom?: number;
+  /** Degrees; left as they are when absent. */
+  heading?: number;
+  pitch?: number;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -107,8 +110,8 @@ export class ViewportSyncService {
   }
 
   /** Ask the open map to fly to a position (and optionally a zoom level). */
-  requestFlyTo(lat: number, lon: number, zoom?: number): void {
-    this.flyToSubject.next({ lat, lon, zoom });
+  requestFlyTo(lat: number, lon: number, zoom?: number, heading?: number, pitch?: number): void {
+    this.flyToSubject.next({ lat, lon, zoom, heading, pitch });
   }
 
   setCenter(lat: number, lon: number): void {

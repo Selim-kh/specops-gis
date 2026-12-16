@@ -19,6 +19,7 @@ import {
   UrlTemplateImageryProvider,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
+  KeyboardEventModifier,
   defined,
   DistanceDisplayCondition,
   NearFarScalar,
@@ -202,6 +203,7 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
   private trailPositions = new Map<string, Cartesian3[]>();
   private simProgress = 0;
   selectedMarkerId: string | null = null;
+  private selectedGroup: ReadonlySet<string> = new Set();
   displayOptions: GlobalDisplayOptions = { ...DEFAULT_DISPLAY_OPTIONS };
 
   constructor(
@@ -287,6 +289,15 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
     // The route can open this view directly (reload, link), not only the 2D/3D switch.
     if (this.viewportSync.snapshot.activeEngine !== '3d') this.viewportSync.switchEngine('3d');
 
+    // Listen to the group selection (Shift-click)
+    this.militaryService.selectedGroup$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((group) => {
+        const changed = group.size > 0 || this.selectedGroup.size > 0;
+        this.selectedGroup = group;
+        if (changed) this.renderMarkers3D(this.lastMarkers);
+      });
+
     // Listen to selected marker
     this.militaryService.selectedMarker$
       .pipe(takeUntil(this.destroy$))
@@ -322,9 +333,12 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
     // Fly requests from the shell (Center button, etc.)
     this.viewportSync.flyTo$
       .pipe(takeUntil(this.destroy$))
-      .subscribe(({ lat, lon, zoom }) => {
+      .subscribe(({ lat, lon, zoom, heading, pitch }) => {
         const current = this.viewportSync.snapshot.camera;
-        this.applyCamera({ ...current, center: { lat, lon }, zoom: zoom ?? current.zoom }, 1.2);
+        this.applyCamera(
+          { ...current, center: { lat, lon }, zoom: zoom ?? current.zoom, heading: heading ?? current.heading, pitch: pitch ?? current.pitch },
+          1.2
+        );
       });
 
     // Move units along their roadmaps as the mission clock advances
@@ -419,6 +433,12 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
         }
       }, ScreenSpaceEventType.LEFT_CLICK);
 
+      // Shift-click adds to or removes from the selection
+      this.handler.setInputAction((click: any) => {
+        const id = this.viewer?.scene.pick(click.position)?.id?.id;
+        if (this.militaryService.currentMarkers.some((m) => m.id === id)) this.militaryService.toggleInSelection(id);
+      }, ScreenSpaceEventType.LEFT_CLICK, KeyboardEventModifier.SHIFT);
+
       // Right-click (not a right-drag, which zooms): the circular menu
       this.handler.setInputAction((click: any) => {
         if (!this.viewer || this.militaryService.currentlyPlottedUnitId) return;
@@ -473,7 +493,7 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
     for (const m of markers) {
       if (!m.visible) continue;
 
-      const isSelected = m.id === this.selectedMarkerId;
+      const isSelected = m.id === this.selectedMarkerId || this.selectedGroup.has(m.id);
 
       // Handle LineString: Escape Routes, Infiltration Paths, Patrol Corridors
       if (m.geometry.type === 'LineString' && Array.isArray(m.geometry.coordinates)) {

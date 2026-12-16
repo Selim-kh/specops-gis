@@ -32,6 +32,36 @@ export interface MissionState {
   phases: MissionPhase[];
   coas: CourseOfAction[];
   activeCoaId: string;
+  /** Named map positions, shared by all COAs. */
+  views?: SavedView[];
+}
+
+export interface SavedView {
+  id: string;
+  name: string;
+  engine: '2d' | '3d';
+  lat: number;
+  lon: number;
+  zoom: number;
+  heading: number;
+  pitch: number;
+}
+
+/** Saved views from a scenario file; broken entries are left out. */
+export function readViews(raw: unknown): SavedView[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((v) => v && typeof v.name === 'string' && Math.abs(v.lat) <= 90 && Math.abs(v.lon) <= 180 && Number.isFinite(v.zoom))
+    .map((v, i) => ({
+      id: String(v.id ?? `view-${i + 1}`),
+      name: v.name,
+      engine: v.engine === '3d' ? '3d' : '2d',
+      lat: Number(v.lat),
+      lon: Number(v.lon),
+      zoom: Number(v.zoom),
+      heading: Number(v.heading) || 0,
+      pitch: Number(v.pitch) || 0,
+    }));
 }
 
 export const PHASE_COLORS = ['#00d4ff', '#a855f7', '#f59e0b', '#22c55e', '#ef4444', '#ec4899', '#14b8a6', '#facc15'];

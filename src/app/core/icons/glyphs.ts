@@ -282,6 +282,8 @@ export const GLYPHS: Record<string, Glyph> = {
     `<circle cx="20" cy="20" r="6" ${st(c, 1.8)} stroke-dasharray="3 2" /><circle cx="20" cy="20" r="2" fill="${c}" />`,
   poi: (c) =>
     `<path d="M 20 12 C 16.5 12 14 14.5 14 18 C 14 23 20 29 20 29 C 20 29 26 23 26 18 C 26 14.5 23.5 12 20 12 Z" fill="${c}" /><circle cx="20" cy="18" r="2" fill="${CUT}" />`,
+  intel: (c) =>
+    `<path d="M 13 11 H 23 L 27 15 V 29 H 13 Z" fill="${c}" /><path d="M 23 11 V 15 H 27" fill="none" stroke="${CUT}" stroke-width="1.3" /><path d="M 16 18.5 H 24 M 16 22 H 24 M 16 25.5 H 21" stroke="${CUT}" stroke-width="1.7" stroke-linecap="round" />`,
   aoi: (c) =>
     `<rect x="11" y="11" width="18" height="18" rx="3" ${st(c, 1.8)} stroke-dasharray="3 2" /><circle cx="20" cy="20" r="2.6" fill="${c}" />`,
   boundary_line: (c) =>
@@ -453,7 +455,7 @@ export const GLYPH_GROUPS: Array<{ label: string; keys: string[] }> = [
   {
     label: 'Control measures & objectives',
     keys: [
-      'primary_obj', 'secondary_obj', 'poi', 'aoi', 'trp', 'nav_point', 'rv_point', 'lz', 'pz', 'orp', 'start_point',
+      'primary_obj', 'secondary_obj', 'poi', 'intel', 'aoi', 'trp', 'nav_point', 'rv_point', 'lz', 'pz', 'orp', 'start_point',
       'release_point', 'breach', 'assault', 'sbf', 'entry_exit', 'infil', 'exfil', 'evac_area', 'boundary_line',
       'phase_line', 'review_area', 'eye', 'custom_obj',
     ],
@@ -480,7 +482,7 @@ export function glyphLabel(key: string): string {
     apc_tank: 'Tank / IFV', apc: 'Wheeled APC', uav: 'UAV (fixed-wing)', mlrs: 'Rocket launcher', lz: 'Landing zone',
     pz: 'Pickup zone', orp: 'Objective rally point', trp: 'Target reference point', sbf: 'Support by fire',
     ccp: 'Casualty collection point', eod: 'EOD team', farp: 'FARP', hvt: 'High-value target', k9: 'K9 unit',
-    cbrn: 'CBRN', uxo: 'UXO', aoi: 'Area of interest', poi: 'Point of interest', obs_point: 'Observation post',
+    cbrn: 'CBRN', uxo: 'UXO', aoi: 'Area of interest', poi: 'Point of interest', intel: 'Intel report', obs_point: 'Observation post',
   };
   if (special[key]) return special[key];
   const words = key.replace(/_/g, ' ');

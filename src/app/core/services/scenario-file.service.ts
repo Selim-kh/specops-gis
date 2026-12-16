@@ -66,6 +66,8 @@ export class ScenarioFileService {
   /** Unsaved work found at startup, offered for restore. */
   readonly recovery = signal<AutosaveEntry | null>(null);
   readonly lastAutosave = signal<number | null>(null);
+  /** True while unsaved work can't be kept for recovery (storage full). */
+  readonly autosaveFailed = signal(false);
   private autosaved: { markers: unknown; mission: unknown } = { markers: null, mission: null };
 
   constructor(
@@ -103,8 +105,9 @@ export class ScenarioFileService {
       await this.library.writeAutosave(this.military.activeScenarioName, this.military.exportMarkersGeoJSON(), this.military.currentMarkers.length);
       this.autosaved = state;
       this.lastAutosave.set(Date.now());
+      this.autosaveFailed.set(false);
     } catch {
-      /* recovery is best effort; the next tick tries again */
+      this.autosaveFailed.set(true); // the next tick tries again
     }
   }
 

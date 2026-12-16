@@ -104,6 +104,28 @@ Selecting a marker opens a small window in the top-right corner of the map (2D a
 3D): name, faction, status, description, visibility, and Center / Duplicate /
 Delete. **More…** opens every setting under Object Details in the sidebar.
 
+### Selecting several markers
+
+Hold **Shift** and drag a box on the 2D map, or Shift-click markers on either map
+or in the sidebar lists. More Shift-drags and Shift-clicks add to the selection;
+Shift-clicking a selected marker takes it out. The corner window then changes
+faction, status and visibility for all of them, or duplicates and deletes them.
+Dragging one selected marker moves the whole group. Each action is one undo step.
+
+### Photos and files
+
+Drop a photo or file onto a marker on the 2D map, or onto the settings window, or
+use **Add…** there. Click a thumbnail to see it full size, download or remove it.
+Attachments are saved inside the scenario file: photos are scaled to 1600 px, other
+files can be up to 5 MB. The briefing shows the photos and lists the documents.
+
+### Intel reports
+
+Place one with **+ Intel** in the toolbar, **Intel** in the right-click menu, or
+*Intel Report* in the sidebar. Clicking it on either map opens its report: status,
+source, location, text, photos and files. **Edit** changes the text; a new report
+opens ready to write. The briefing prints every visible report in full.
+
 ### Right-click menu
 
 Right-click either map for a circular menu at that point:
@@ -122,7 +144,10 @@ Arrow keys move around the menu, Enter picks, Esc closes.
 - **Coordinate readout** (top right): the position under the mouse in MGRS (default),
   UTM, decimal degrees or DMS. Click the format to cycle; the inspector shows the
   selected marker in the same format, with a Copy button.
-- **Go to** (Ctrl+G): type MGRS (`35V LD 23625 15562`), decimal (`56.95, 24.1`),
+- **Saved views** (bookmark button, top right): name the current position, zoom and
+  angle, and jump back with a click or Alt+1 to Alt+9. Saved with the scenario.
+- **Go to** (Ctrl+G): type a town, street or landmark (looked up online at
+  OpenStreetMap; only the search text is sent), or MGRS (`35V LD 23625 15562`), decimal (`56.95, 24.1`),
   hemisphere (`56.95N 24.1E`) or DMS, and the map centres there.
 - **MGRS grid** (Ctrl+Shift+G): grid zone lines and labels, then 100 km squares,
   10 km, 1 km and 100 m lines as you zoom in. **View → Grid** switches to a lat/lon

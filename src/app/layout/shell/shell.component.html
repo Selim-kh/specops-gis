@@ -91,7 +91,8 @@
           @for (f of coordFormats; track f.id) {
             <div class="menu-opt" (click)="setDisplay({ coordFormat: f.id }); closeMenus()"><span>{{ displayOptions().coordFormat === f.id ? '● ' : '' }}Coordinates: {{ f.label }}</span></div>
           }
-          <div class="menu-opt" (click)="toggleGoTo()"><span>Go to Coordinate…</span><span class="kbd">Ctrl+G</span></div>
+          <div class="menu-opt" (click)="toggleGoTo()"><span>Go to Place or Coordinate…</span><span class="kbd">Ctrl+G</span></div>
+          <div class="menu-opt" (click)="toggleViews()" id="menu-views"><span>Saved Views…</span></div>
           <div class="menu-sep"></div>
           <div class="menu-opt" (click)="setSymbology('tactical')"><span>{{ displayOptions().symbology === 'tactical' ? '● ' : '' }}Symbology: Tactical Icons</span></div>
           <div class="menu-opt" (click)="setSymbology('standard')"><span>{{ displayOptions().symbology === 'standard' ? '● ' : '' }}Symbology: MIL-STD-2525C</span></div>
@@ -143,24 +144,57 @@
     <div class="coords-readout">
       <button class="coord-format" (click)="cycleCoordFormat()" title="Coordinate format: click for MGRS / DD / DMS / UTM" id="coord-format-btn">{{ displayOptions().coordFormat }}</button>
       <span class="coord-val coord-main" [title]="cursorOnMap() ? 'Position under the pointer' : 'Map centre'">{{ cursorText() }}</span>
-      <button class="coord-goto" (click)="toggleGoTo()" title="Go to coordinate (Ctrl+G)" id="goto-btn">
+      <button class="coord-goto" (click)="toggleGoTo()" title="Go to a place or coordinate (Ctrl+G)" id="goto-btn">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>
       </button>
       <span class="coord-label">Z</span>
       <span class="coord-val">{{ cameraZoom() }}</span>
       @if (showGoTo()) {
         <div class="goto-pop" (click)="$event.stopPropagation()">
-          <div class="goto-title">Go to coordinate</div>
+          <div class="goto-title">Go to a place or coordinate</div>
           <div class="goto-row">
-            <input id="goto-input" class="goto-input" placeholder="35VLD 23625 15562 · 56.95, 24.1 · 56°57'N 24°06'E"
-              [value]="goToText()" (input)="goToText.set($any($event.target).value); goToError.set(null)"
+            <input id="goto-input" class="goto-input" placeholder="Town, street, landmark or coordinates"
+              [value]="goToText()" (input)="goToText.set($any($event.target).value); goToError.set(null); places.set([])"
               (keydown.enter)="goToCoordinate()" (keydown.escape)="showGoTo.set(false)" />
-            <button class="goto-go" (click)="goToCoordinate()">Go</button>
+            <button class="goto-go" (click)="goToCoordinate()" [disabled]="searching()">{{ searching() ? '…' : 'Go' }}</button>
           </div>
           @if (goToError()) {
             <div class="goto-error">{{ goToError() }}</div>
           } @else {
-            <div class="goto-hint">MGRS, decimal degrees or degrees-minutes-seconds</div>
+            <div class="goto-hint">Coordinates: MGRS, decimal degrees or DMS. Place names are looked up online at OpenStreetMap.</div>
+          }
+          @if (places().length) {
+            <div class="pop-list" id="place-results">
+              @for (p of places(); track $index) {
+                <button (click)="goToPlace(p)"><b>{{ p.name }}</b><span>{{ p.detail }}</span></button>
+              }
+            </div>
+            <div class="goto-hint">© OpenStreetMap contributors</div>
+          }
+        </div>
+      }
+      <button class="coord-goto" (click)="toggleViews()" title="Saved views" aria-label="Saved views" id="views-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12v18l-6-5-6 5z"/></svg>
+      </button>
+      @if (showViews()) {
+        <div class="goto-pop" id="views-pop" (click)="$event.stopPropagation()">
+          <div class="goto-title">Saved views</div>
+          <div class="goto-row">
+            <input id="view-name" class="goto-input" #viewName placeholder="Name for the current view" maxlength="60"
+              (keydown.enter)="saveView(viewName)" (keydown.escape)="showViews.set(false)" />
+            <button class="goto-go" (click)="saveView(viewName)" id="view-save">Save</button>
+          </div>
+          @if (mission().views?.length) {
+            <div class="pop-list" id="view-list">
+              @for (v of mission().views; track v.id; let i = $index) {
+                <div class="pop-row">
+                  <button (click)="goToView(v)"><b>{{ v.name }}</b><span>{{ v.engine === '3d' ? '3D globe' : '2D map' }}{{ i < 9 ? ' · Alt+' + (i + 1) : '' }}</span></button>
+                  <button class="pop-del" (click)="removeView(v)" [attr.aria-label]="'Delete view ' + v.name" title="Delete">✕</button>
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="goto-hint">Saves the map position, zoom and angle with this scenario.</div>
           }
         </div>
       }
@@ -191,8 +225,11 @@
       <button class="tactical-chip hostile" (click)="quickDeployEnemySolo()" title="Click map to deploy Enemy Lone Sentry / Sniper">
         <span class="chip-icon">🎯</span> <span class="chip-label">+ Enemy Sentry</span>
       </button>
+      <button class="tactical-chip intel" (click)="quickDeployIntel()" title="Click the map to place an intel report" id="add-intel">
+        <span class="chip-icon">📄</span> <span class="chip-label">+ Intel</span>
+      </button>
       <button class="tactical-chip builder" (click)="openUnitBuilder()" title="Open Custom Squad / Solo Unit Builder">
-        <span class="chip-icon">⚙️</span> <span class="chip-label">Custom Builder</span>
+        <span class="chip-icon">⚙️</span> <span class="chip-label">Builder</span>
       </button>
     </div>
 
@@ -353,7 +390,7 @@
             @if (markersInCategory('UNITS_PERSONNEL').length > 0) {
               <div class="marker-mini-list">
                 @for (m of markersInCategory('UNITS_PERSONNEL'); track m.id) {
-                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id || selectedGroup().has(m.id)" (click)="selectRow(m.id, $event)" (dblclick)="centerOnMarker(m)">
                     <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
@@ -385,7 +422,7 @@
             @if (markersInCategory('VEHICLES_TRANSPORT').length > 0) {
               <div class="marker-mini-list">
                 @for (m of markersInCategory('VEHICLES_TRANSPORT'); track m.id) {
-                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id || selectedGroup().has(m.id)" (click)="selectRow(m.id, $event)" (dblclick)="centerOnMarker(m)">
                     <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
@@ -417,7 +454,7 @@
             @if (markersInCategory('POSITIONS_INFRASTRUCTURE').length > 0) {
               <div class="marker-mini-list">
                 @for (m of markersInCategory('POSITIONS_INFRASTRUCTURE'); track m.id) {
-                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id || selectedGroup().has(m.id)" (click)="selectRow(m.id, $event)" (dblclick)="centerOnMarker(m)">
                     <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
@@ -456,7 +493,7 @@
             @if (markersInCategory('HAZARDS_INCIDENTS').length > 0) {
               <div class="marker-mini-list">
                 @for (m of markersInCategory('HAZARDS_INCIDENTS'); track m.id) {
-                  <div class="marker-mini-row hazard-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                  <div class="marker-mini-row hazard-row" [class.selected]="selectedMarker()?.id === m.id || selectedGroup().has(m.id)" (click)="selectRow(m.id, $event)" (dblclick)="centerOnMarker(m)">
                     <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
@@ -488,7 +525,7 @@
             @if (markersInCategory('OBJECTIVES_AREAS').length > 0) {
               <div class="marker-mini-list">
                 @for (m of markersInCategory('OBJECTIVES_AREAS'); track m.id) {
-                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id || selectedGroup().has(m.id)" (click)="selectRow(m.id, $event)" (dblclick)="centerOnMarker(m)">
                     <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
@@ -520,7 +557,7 @@
             @if (markersInCategory('MEDICAL_CIVILIAN').length > 0) {
               <div class="marker-mini-list">
                 @for (m of markersInCategory('MEDICAL_CIVILIAN'); track m.id) {
-                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id || selectedGroup().has(m.id)" (click)="selectRow(m.id, $event)" (dblclick)="centerOnMarker(m)">
                     <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
@@ -552,7 +589,7 @@
             @if (markersInCategory('LOGISTICS_SUPPORT').length > 0) {
               <div class="marker-mini-list">
                 @for (m of markersInCategory('LOGISTICS_SUPPORT'); track m.id) {
-                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id" (click)="selectMarker(m.id)" (dblclick)="centerOnMarker(m)">
+                  <div class="marker-mini-row" [class.selected]="selectedMarker()?.id === m.id || selectedGroup().has(m.id)" (click)="selectRow(m.id, $event)" (dblclick)="centerOnMarker(m)">
                     <img class="mini-icon" [src]="markerIcon(m)" alt="" />
                     <span class="mini-name">{{ m.name }}</span>
                     <span class="mini-verif" [style.color]="getVerifColor(m.verification)">{{ getVerifIcon(m.verification) }}</span>
@@ -1072,6 +1109,15 @@
     <main class="map-main">
       <router-outlet />
       @if (selectedMarker(); as m) {
+        @if (m.typeId === intelType) {
+          <app-intel-window
+            [marker]="m"
+            (closed)="selectMarker(null)"
+            (center)="centerOnMarker(m)"
+            (details)="showMarkerDetails()"
+            (remove)="deleteSelectedMarker()"
+          />
+        } @else {
         <app-marker-popup
           [marker]="m"
           (closed)="selectMarker(null)"
@@ -1080,6 +1126,10 @@
           (details)="showMarkerDetails()"
           (remove)="deleteSelectedMarker()"
         />
+        }
+      }
+      @if (groupMarkers().length > 1) {
+        <app-group-popup [markers]="groupMarkers()" (duplicate)="duplicateGroup()" (remove)="deleteGroup()" />
       }
       <app-elevation-profile />
       @if (mapMenu.request(); as r) {

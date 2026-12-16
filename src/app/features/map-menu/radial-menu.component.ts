@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, ElementRef, HostListener, afterNext
 
 export type RadialAction =
   | 'distance' | 'area' | 'radius' | 'elevation' | 'clear'
-  | 'copy' | 'center' | 'marker' | 'note'
+  | 'copy' | 'center' | 'marker' | 'intel' | 'note'
   | 'settings' | 'duplicate' | 'delete';
 
 interface RadialItem {
@@ -22,6 +22,7 @@ const ITEMS: Record<RadialAction, RadialItem> = {
   copy: { id: 'copy', label: 'Copy', hint: 'Copy these coordinates', icon: 'M9 9h11v11H9zM5 15H4V4h11v1' },
   center: { id: 'center', label: 'Center', hint: 'Center the map here', icon: 'M12 2v5M12 17v5M2 12h5M17 12h5M12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z' },
   marker: { id: 'marker', label: 'Marker', hint: 'Place a marker here', icon: 'M12 21s7-6.5 7-12a7 7 0 0 0-14 0c0 5.5 7 12 7 12zM12 6v6M9 9h6' },
+  intel: { id: 'intel', label: 'Intel', hint: 'Write an intel report here', icon: 'M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5' },
   note: { id: 'note', label: 'Note', hint: 'Write a text label here', icon: 'M5 6V4h14v2M12 4v16M9 20h6' },
   settings: { id: 'settings', label: 'Settings', hint: 'Open the settings window', icon: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4' },
   duplicate: { id: 'duplicate', label: 'Duplicate', hint: 'Make a copy of this marker', icon: 'M8 8h12v12H8zM4 16V4h12M14 11v6M11 14h6' },
@@ -99,7 +100,7 @@ export class RadialMenuComponent {
     const ids: RadialAction[] = ['distance', 'area', 'radius', 'elevation'];
     if (this.canClear()) ids.push('clear');
     ids.push('copy', 'center');
-    ids.push(...((this.markerName() === null ? ['marker', 'note'] : ['settings', 'duplicate', 'delete']) as RadialAction[]));
+    ids.push(...((this.markerName() === null ? ['marker', 'intel', 'note'] : ['settings', 'duplicate', 'delete']) as RadialAction[]));
     return ids.map((id, i) => {
       const angle = (i / ids.length) * 2 * Math.PI - Math.PI / 2;
       return { ...ITEMS[id], x: DIAL / 2 + 97 * Math.cos(angle), y: DIAL / 2 + 97 * Math.sin(angle) };

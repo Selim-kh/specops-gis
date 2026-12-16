@@ -1,3 +1,5 @@
+import type { MarkerAttachment } from '../models/military.model';
+import { SavedView, readViews } from '../models/mission.model';
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, combineLatest, map, Observable } from 'rxjs';
 import {
@@ -10,6 +12,7 @@ import {
   TimelineEntry,
   Scenario,
   TACTICAL_CATALOG,
+  INTEL_REPORT,
   FACTION_CONFIG,
   VERIFICATION_CONFIG,
   MIL_PRESETS,
@@ -188,7 +191,11 @@ export function featureToMarker(f: any, existingIds: Set<string>, scenarioId: st
     lastUpdated: lastUpdated || new Date().toISOString(),
     scenarioId,
     timeline: Array.isArray(timeline) ? timeline : [],
-    attachments: Array.isArray(attachments) ? attachments : [],
+    attachments: Array.isArray(attachments)
+      ? attachments
+          .filter((a: any) => a && typeof a.name === 'string')
+          .map((a: any, i: number) => ({ ...a, id: String(a.id ?? `att-${i + 1}`) }))
+      : [],
     display: { ...DEFAULT_DISPLAY, ...(display || {}) },
     properties: userProps,
     ...(sidc ? { sidc } : {}),
@@ -872,7 +879,38 @@ export class MilitaryOperationsService {
   }
 
   selectMarker(id: string | null): void {
+    if (this.groupSubject.value.size) this.groupSubject.next(new Set());
     this.selectedMarkerIdSubject.next(id);
+  }
+
+  // Several markers at once. A group always holds two or more; while there is
+  // one, the single selection is empty, so nothing acts on the wrong marker.
+  private groupSubject = new BehaviorSubject<ReadonlySet<string>>(new Set());
+  public selectedGroup$: Observable<ReadonlySet<string>> = this.groupSubject.asObservable();
+
+  get selectedGroup(): ReadonlySet<string> {
+    return this.groupSubject.value;
+  }
+
+  /** Every selected id, whether one or many. */
+  get selectedIds(): string[] {
+    if (this.groupSubject.value.size) return [...this.groupSubject.value];
+    return this.selectedMarkerIdSubject.value ? [this.selectedMarkerIdSubject.value] : [];
+  }
+
+  /** Selects exactly these markers (unknown ids are dropped). */
+  selectMarkers(ids: Iterable<string>): void {
+    const known = new Set(this.markersSubject.value.map((m) => m.id));
+    const next = new Set([...ids].filter((id) => known.has(id)));
+    if (next.size < 2) return this.selectMarker([...next][0] ?? null);
+    this.selectedMarkerIdSubject.next(null);
+    this.groupSubject.next(next);
+  }
+
+  /** Shift-click: adds the marker to the selection, or takes it out. */
+  toggleInSelection(id: string): void {
+    const ids = this.selectedIds;
+    this.selectMarkers(ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
   }
 
   // ── Filter Setters ───────────────────────────────────────────────────────
@@ -911,7 +949,7 @@ export class MilitaryOperationsService {
   addMarker(marker: TacticalMarker): void {
     marker = withRecalculatedPlan(marker);
     this.commit([...this.markersSubject.value, marker], `Add ${marker.name}`);
-    this.selectedMarkerIdSubject.next(marker.id);
+    this.selectMarker(marker.id);
   }
 
   /** Adds several markers as one undo step (imports). */
@@ -952,15 +990,87 @@ export class MilitaryOperationsService {
     const target = this.markersSubject.value.find((m) => m.id === id);
     if (!target) return;
     this.commit(this.markersSubject.value.filter((m) => m.id !== id), `Delete ${target.name}`);
-    if (this.selectedMarkerIdSubject.value === id) {
-      this.selectedMarkerIdSubject.next(null);
-    }
+    this.dropMissingFromSelection();
+  }
+
+  /** The same change to several markers, as one undo step. */
+  updateMarkers(ids: string[], change: (m: TacticalMarker) => Partial<TacticalMarker>, summary: string): void {
+    const wanted = new Set(ids);
+    const now = new Date().toISOString();
+    let n = 0;
+    const next = this.markersSubject.value.map((m) => {
+      if (!wanted.has(m.id)) return m;
+      n++;
+      const entry: TimelineEntry = { id: `t-${Date.now()}-${n}`, timestamp: now, action: 'EDITED', author: 'User', summary };
+      return withRecalculatedPlan({ ...m, ...change(m), timeline: [...(m.timeline || []), entry], lastUpdated: now });
+    });
+    if (n) this.commitGroup(next, `${summary} (${n} markers)`);
+  }
+
+  deleteMarkers(ids: string[]): void {
+    const wanted = new Set(ids);
+    const next = this.markersSubject.value.filter((m) => !wanted.has(m.id));
+    const n = this.markersSubject.value.length - next.length;
+    if (!n) return;
+    this.commitGroup(next, `Delete ${n} markers`);
+    this.dropMissingFromSelection();
+  }
+
+  /** Adds photos and files to a marker as one undo step. */
+  addAttachments(markerId: string, attachments: MarkerAttachment[]): void {
+    const target = this.markersSubject.value.find((m) => m.id === markerId);
+    if (!target || !attachments.length) return;
+    const what = attachments.length === 1 ? attachments[0].name : `${attachments.length} files`;
+    this.updateMarker({ ...target, attachments: [...(target.attachments || []), ...attachments] }, `Added ${what}`);
+  }
+
+  removeAttachment(markerId: string, attachmentId: string): void {
+    const target = this.markersSubject.value.find((m) => m.id === markerId);
+    const gone = target?.attachments.find((a) => a.id === attachmentId);
+    if (!target || !gone) return;
+    this.updateMarker({ ...target, attachments: target.attachments.filter((a) => a !== gone) }, `Removed ${gone.name}`);
+  }
+
+  // ── Saved views ──────────────────────────────────────────────────────────
+  addView(view: SavedView): void {
+    this.commitMission({ ...this.mission, views: [...(this.mission.views ?? []), view] }, `Save view ${view.name}`);
+  }
+
+  removeView(id: string): void {
+    const gone = this.mission.views?.find((v) => v.id === id);
+    if (gone) this.commitMission({ ...this.mission, views: this.mission.views!.filter((v) => v !== gone) }, `Delete view ${gone.name}`);
+  }
+
+  /** Copies the markers as one undo step and selects the copies. */
+  duplicateMarkers(ids: string[]): void {
+    const wanted = new Set(ids);
+    const copies = this.markersSubject.value.filter((m) => wanted.has(m.id)).map((m) => withRecalculatedPlan(this.copyOf(m)));
+    if (!copies.length) return;
+    this.commitGroup([...this.markersSubject.value, ...copies], `Duplicate ${copies.length} markers`);
+    this.selectMarkers(copies.map((m) => m.id));
+  }
+
+  /** Group edits never merge with the previous undo step. */
+  private groupEdits = 0;
+  private commitGroup(markers: TacticalMarker[], label: string): void {
+    this.commit(markers, label, this.missionSubject.value, `group:${++this.groupEdits}`);
+  }
+
+  private dropMissingFromSelection(): void {
+    const ids = this.selectedIds;
+    const known = new Set(this.markersSubject.value.map((m) => m.id));
+    if (ids.some((id) => !known.has(id))) this.selectMarkers(ids);
   }
 
   duplicateMarker(id: string): TacticalMarker | null {
     const original = this.markersSubject.value.find((m) => m.id === id);
     if (!original) return null;
+    const copy = this.copyOf(original);
+    this.addMarker(copy);
+    return copy;
+  }
 
+  private copyOf(original: TacticalMarker): TacticalMarker {
     const copyId = `marker-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
     const copy: TacticalMarker = {
       ...original,
@@ -986,7 +1096,6 @@ export class MilitaryOperationsService {
       };
     }
 
-    this.addMarker(copy);
     return copy;
   }
 
@@ -1023,25 +1132,6 @@ export class MilitaryOperationsService {
     );
   }
 
-  addAttachment(markerId: string, attachment: { name: string; type: 'image' | 'document'; url?: string }): void {
-    const current = this.markersSubject.value;
-    const target = current.find((m) => m.id === markerId);
-    if (!target) return;
-
-    const newAtt = {
-      id: `att-${Date.now()}`,
-      name: attachment.name,
-      url: attachment.url || '',
-      type: attachment.type,
-      uploadedAt: new Date().toISOString(),
-    };
-
-    this.updateMarker(
-      { ...target, attachments: [...(target.attachments || []), newAtt] },
-      `Added attachment: ${attachment.name}`
-    );
-  }
-
   // ── Rapid Marker Deployment Helpers ───────────────────────────────────────
   createMarkerFromCatalog(
     item: CatalogItem,
@@ -1061,7 +1151,7 @@ export class MilitaryOperationsService {
       verification: item.defaultFaction === 'UNKNOWN_UNVERIFIED' ? 'unverified' : 'confirmed',
       geometry: { type: 'Point', coordinates: coords },
       symbolIcon: item.symbolIcon,
-      description: item.defaultDescription,
+      description: item.typeId === INTEL_REPORT ? '' : item.defaultDescription, // a report starts empty
       source: 'Field Entry / Operator GIS',
       visible: true,
       createdAt: new Date().toISOString(),
@@ -1127,6 +1217,7 @@ export class MilitaryOperationsService {
         hHour: mission.hHour,
         phases: mission.phases,
         activeCoaId: mission.activeCoaId,
+        ...(mission.views?.length ? { views: mission.views } : {}),
         coas: mission.coas.map((c) => ({
           id: c.id,
           name: c.name,
@@ -1221,12 +1312,14 @@ export class MilitaryOperationsService {
           ...(Array.isArray(c.features) ? { markers: this.featuresToMarkers(c.features, new Set()).markers } : {}),
         }))
       : fallback.coas;
+    const views = readViews(raw.views);
     const activeCoaId = coas.some((c) => c.id === raw.activeCoaId) ? raw.activeCoaId : coas[0]?.id ?? fallback.activeCoaId;
     return {
       hHour: typeof raw.hHour === 'string' && !isNaN(Date.parse(raw.hHour)) ? raw.hHour : null,
       phases: phases(raw.phases) ?? fallback.phases,
       coas: coas.length ? coas : fallback.coas,
       activeCoaId,
+      ...(views.length ? { views } : {}),
     };
   }
 
@@ -1347,8 +1440,7 @@ export class MilitaryOperationsService {
     this.stopPlottingRoadmap();
     if (entry.mission !== this.missionSubject.value) this.missionSubject.next(entry.mission);
     this.markersSubject.next(entry.markers);
-    const sel = this.selectedMarkerIdSubject.value;
-    if (sel && !entry.markers.some((m) => m.id === sel)) this.selectedMarkerIdSubject.next(null);
+    this.dropMissingFromSelection();
     this.emitHistory();
   }
 

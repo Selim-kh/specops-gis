@@ -7,12 +7,14 @@ import {
   VerificationStatus,
 } from '../../core/models/military.model';
 import { MilitaryOperationsService } from '../../core/services/military-operations.service';
+import { AttachmentsComponent } from '../attachments/attachments.component';
 import { TacticalIconService } from '../../core/services/tactical-icon.service';
 
 /** Small window in the map corner with the main settings of the selected marker. */
 @Component({
   selector: 'app-marker-popup',
   standalone: true,
+  imports: [AttachmentsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <!-- Keyed by id, so a half-typed value never carries over to the next marker. -->
@@ -50,6 +52,7 @@ import { TacticalIconService } from '../../core/services/tactical-icon.service';
           <label>Description
             <textarea rows="2" id="popup-description" [value]="m.description" (change)="setDescription(m.id, $any($event.target).value)"></textarea>
           </label>
+          <app-attachments [marker]="m" />
           <label class="check">
             <input type="checkbox" id="popup-visible" [checked]="m.visible" (change)="ops.toggleMarkerVisibility(m.id)" />
             Visible on map

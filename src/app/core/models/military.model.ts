@@ -256,6 +256,9 @@ export interface CatalogItem {
   sidc?: string;
 }
 
+/** Markers of this type open a report window; the report is their description. */
+export const INTEL_REPORT = 'intel_report';
+
 // ── Complete Catalog of All 7 User-Specified Categories ─────────────────────
 export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: string; items: CatalogItem[] }> = {
   UNITS_PERSONNEL: {
@@ -328,6 +331,7 @@ export const TACTICAL_CATALOG: Record<MarkerCategory, { title: string; icon: str
       { typeId: 'primary_objective', name: 'Primary Objective', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'primary_obj', defaultDescription: 'Main mission objective or key raid target' },
       { typeId: 'secondary_objective', name: 'Secondary Objective', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'secondary_obj', defaultDescription: 'Follow-on or alternate task objective' },
       { typeId: 'point_of_interest', name: 'Point of Interest', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'poi', defaultDescription: 'Critical landmark or notable tactical reference' },
+      { typeId: INTEL_REPORT, name: 'Intel Report', category: 'OBJECTIVES_AREAS', defaultFaction: 'UNKNOWN_UNVERIFIED', symbolIcon: 'intel', defaultDescription: 'Opens a written report with photos and files when clicked' },
       { typeId: 'area_of_interest', name: 'Area of Interest', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'aoi', defaultDescription: 'Key geographical sector under active observation' },
       { typeId: 'zone_boundary', name: 'Zone Boundary', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'boundary_line', defaultDescription: 'Operational boundary or fire support coordination line' },
       { typeId: 'entry_exit_point', name: 'Entry or Exit Point', category: 'OBJECTIVES_AREAS', defaultFaction: 'OBJECTIVE', symbolIcon: 'entry_exit', defaultDescription: 'Breach point, infiltration gate, or egress gap' },

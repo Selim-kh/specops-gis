@@ -21,7 +21,8 @@ import XYZ from 'ol/source/XYZ';
 import Cluster from 'ol/source/Cluster';
 import { boundingExtent } from 'ol/extent';
 import VectorSource from 'ol/source/Vector';
-import Feature from 'ol/Feature';
+import Feature, { type FeatureLike } from 'ol/Feature';
+import type Geometry from 'ol/geom/Geometry';
 import Point from 'ol/geom/Point';
 import LineString from 'ol/geom/LineString';
 import Polygon, { circular } from 'ol/geom/Polygon';
@@ -31,8 +32,10 @@ import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 import { Style, Icon, Stroke, Fill, Text, Circle as CircleStyle } from 'ol/style';
 import Draw from 'ol/interaction/Draw';
 import Modify from 'ol/interaction/Modify';
+import DragBox from 'ol/interaction/DragBox';
+import { defaults as defaultInteractions } from 'ol/interaction/defaults';
 import type MapBrowserEvent from 'ol/MapBrowserEvent';
-import { noModifierKeys } from 'ol/events/condition';
+import { noModifierKeys, shiftKeyOnly } from 'ol/events/condition';
 import { getArea } from 'ol/sphere';
 import { buildMgrsGrid, mgrsGridStyle } from './mgrs-grid';
 import { formatArea, formatBearing, formatDistance, toMgrs } from '../../core/utils/mgrs';
@@ -45,6 +48,8 @@ import {
   DEFAULT_DISPLAY_OPTIONS,
 } from '../../core/services/military-operations.service';
 import { TacticalIconService } from '../../core/services/tactical-icon.service';
+import { readAttachment } from '../../core/utils/attachments';
+import { IMPORT_EXTENSIONS } from '../../core/utils/import-formats';
 import { MapMenuService } from '../../core/services/map-menu.service';
 import { TerrainAnalysisService } from '../../core/services/terrain-analysis.service';
 import { MapSnapshot, MapSnapshotService } from '../../core/services/map-snapshot.service';
@@ -437,6 +442,7 @@ const ROUTE_LABEL_MAX_RESOLUTION = 20;
         pointer-events: auto;
       }
 
+      :host ::ng-deep .select-box { border: 1.5px dashed #00d4ff; background: rgba(0, 212, 255, 0.12); }
       :host ::ng-deep .ol-hillshade { mix-blend-mode: var(--hillshade-blend, multiply); }
       .basemap-picker { position: relative; }
       .basemap-menu {
@@ -806,6 +812,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
   activeTool: DrawingToolType = 'SELECT';
   activeCatalogItem!: CatalogItem;
   selectedMarkerId: string | null = null;
+  private selectedGroup: ReadonlySet<string> = new Set();
   displayOptions: GlobalDisplayOptions = { ...DEFAULT_DISPLAY_OPTIONS };
 
   // Hover Tooltip
@@ -924,6 +931,15 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         this.cdr.markForCheck();
       });
 
+    // Listen to the group selection (Shift-drag, Shift-click)
+    this.militaryService.selectedGroup$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((group) => {
+        this.selectedGroup = group;
+        this.markersSource?.changed();
+        this.tacticalGraphicsSource?.changed();
+      });
+
     // Listen to selected marker
     this.militaryService.selectedMarkerId$
       .pipe(takeUntil(this.destroy$))
@@ -959,11 +975,12 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     // Fly requests from the shell (Center button, etc.)
     this.viewportSync.flyTo$
       .pipe(takeUntil(this.destroy$))
-      .subscribe(({ lat, lon, zoom }) => {
+      .subscribe(({ lat, lon, zoom, heading }) => {
         if (!this.map) return;
         this.map.getView().animate({
           center: fromLonLat([lon, lat]),
           ...(zoom !== undefined ? { zoom } : {}),
+          ...(heading !== undefined ? { rotation: (-heading * Math.PI) / 180 } : {}),
           duration: 600,
         });
       });
@@ -1079,6 +1096,8 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
     this.map = new Map({
       target: this.mapContainer.nativeElement,
+      // Shift-drag selects markers here, instead of OpenLayers' zoom box.
+      interactions: defaultInteractions({ shiftDragZoom: false }),
       layers: [
         this.hillshadeLayer,
         this.graticuleLayer,
@@ -1104,8 +1123,11 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     // Modify interaction for dragging / repositioning
     this.modifyInteraction = new Modify({
       source: this.markersSource,
+      condition: primaryButton,
     });
+    this.modifyInteraction.on('modifystart', (evt) => this.startGroupDrag(evt.features.getArray() as Feature[]));
     this.modifyInteraction.on('modifyend', (evt) => {
+      if (this.endGroupDrag()) return;
       evt.features.forEach((feat) => {
         const id = feat.getId() as string;
         const geom = feat.getGeometry();
@@ -1127,6 +1149,27 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     });
     this.map.addInteraction(this.modifyInteraction);
     this.updateModifyActive();
+
+    // Shift-drag: a box that adds the markers inside it to the selection
+    const box = new DragBox({
+      className: 'select-box',
+      condition: (evt) =>
+        this.activeTool === 'SELECT' && !this.militaryService.currentlyPlottedUnitId && shiftKeyOnly(evt) && (evt.originalEvent as PointerEvent).button === 0,
+    });
+    box.on('boxend', () => {
+      const area = box.getGeometry();
+      const known = new Set(this.militaryService.currentMarkers.map((m) => m.id));
+      const inside = [...this.markersSource.getFeatures(), ...this.tacticalGraphicsSource.getFeatures()]
+        .filter((f) => {
+          const g = f.getGeometry();
+          if (!g || !known.has(f.getId() as string)) return false;
+          return g instanceof Point ? area.intersectsCoordinate(g.getCoordinates()) : g.intersectsExtent(area.getExtent());
+        })
+        .map((f) => f.getId() as string);
+      if (inside.length) this.militaryService.selectMarkers(new Set([...this.militaryService.selectedIds, ...inside]));
+      else this.showNotification('No markers in that box');
+    });
+    this.map.addInteraction(box);
 
     // Cursor position for the status bar readout
     this.mapContainer.nativeElement.addEventListener('mouseleave', () => this.viewportSync.setCursor(null));
@@ -1157,7 +1200,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       }
 
       const pixel = this.map.getEventPixel(evt.originalEvent);
-      let feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+      let feature = this.hitAt(pixel);
       const members = feature?.get('features') as Feature[] | undefined;
       if (members && members.length > 1) {
         // A cluster: no tooltip, but show it can be clicked to zoom in.
@@ -1196,7 +1239,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       e.preventDefault();
       if (this.militaryService.currentlyPlottedUnitId) return;
       const pixel = this.map.getEventPixel(e);
-      let feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+      let feature = this.hitAt(pixel);
       const members = feature?.get('features') as Feature[] | undefined;
       if (members) feature = members.length === 1 ? members[0] : undefined;
       const id = (feature?.get('parentMarkerId') ?? feature?.getId()) as string | undefined;
@@ -1232,8 +1275,19 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
       if (this.activeTool === 'SELECT') {
         const pixel = this.map.getEventPixel(evt.originalEvent);
-        let feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+        let feature = this.hitAt(pixel);
         const members = feature?.get('features') as Feature[] | undefined;
+        if ((evt.originalEvent as MouseEvent).shiftKey) {
+          if (members && members.length > 1) {
+            this.militaryService.selectMarkers(new Set([...this.militaryService.selectedIds, ...members.map((f) => f.getId() as string)]));
+            return;
+          }
+          const hit = members?.[0] ?? feature;
+          const id = (hit?.get('parentMarkerId') ?? hit?.getId()) as string | undefined;
+          // A near miss must not throw the selection away.
+          if (id && this.militaryService.currentMarkers.some((m) => m.id === id)) this.militaryService.toggleInSelection(id);
+          return;
+        }
         if (members && members.length > 1) {
           this.zoomToCluster(members);
           return;
@@ -1307,6 +1361,52 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       });
       this.map.renderSync();
     });
+  }
+
+  // ── Moving a group: drag one selected marker and the rest follow ──────────
+  private groupDrag: { lead: Feature; from: number[]; others: { feature: Feature; start: Geometry }[]; stop: () => void } | null = null;
+
+  private startGroupDrag(dragged: Feature[]): void {
+    this.groupDrag = null;
+    const lead = dragged.find((f) => this.selectedGroup.has(f.getId() as string));
+    const point = lead?.getGeometry();
+    if (!lead || !(point instanceof Point)) return;
+    const others = [...this.markersSource.getFeatures(), ...this.tacticalGraphicsSource.getFeatures()]
+      .filter((f) => f !== lead && this.selectedGroup.has(f.getId() as string) && f.getGeometry())
+      .map((feature) => ({ feature, start: feature.getGeometry()!.clone() }));
+    const original = this.militaryService.currentMarkers.find((m) => m.id === lead.getId())!.geometry;
+    const from = fromLonLat(original.coordinates as [number, number]);
+    const follow = () => {
+      const [dx, dy] = groupOffset(lead, from);
+      for (const o of others) {
+        const g = o.start.clone();
+        g.translate(dx, dy);
+        o.feature.setGeometry(g);
+      }
+    };
+    point.on('change', follow);
+    this.groupDrag = { lead, from, others, stop: () => point.un('change', follow) };
+  }
+
+  /** Saves a finished group move as one undo step; false when no group was dragged. */
+  private endGroupDrag(): boolean {
+    const drag = this.groupDrag;
+    if (!drag) return false;
+    this.groupDrag = null;
+    drag.stop();
+    const [dx, dy] = groupOffset(drag.lead, drag.from);
+    if (!dx && !dy) return true;
+    const move = (c: any): any => {
+      if (typeof c[0] !== 'number') return c.map(move);
+      const [x, y] = fromLonLat(c);
+      return toLonLat([x + dx, y + dy]);
+    };
+    this.militaryService.updateMarkers(
+      [...this.selectedGroup],
+      (m) => ({ geometry: { ...m.geometry, coordinates: move(m.geometry.coordinates) } as TacticalMarker['geometry'] }),
+      'Moved with the group'
+    );
+    return true;
   }
 
   // ── Clustering ─────────────────────────────────────────────────────────────
@@ -1577,7 +1677,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     const data = feature.get('markerData') as TacticalMarker | undefined;
-    const isSelected = feature.getId() === this.selectedMarkerId;
+    const isSelected = feature.getId() === this.selectedMarkerId || this.selectedGroup.has(feature.getId() as string);
 
     const factionCfg = FACTION_CONFIG[data?.faction || 'NEUTRAL'];
     let strokeColor = factionCfg.color;
@@ -1643,7 +1743,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
   // ── Tactical Point Marker Styling (SVGs with Faction Shapes & Glyphs) ────
   private markerStyleFunction(feature: Feature): Style | Style[] {
     const data = feature.get('markerData') as TacticalMarker | undefined;
-    const isSelected = feature.getId() === this.selectedMarkerId;
+    const isSelected = feature.getId() === this.selectedMarkerId || this.selectedGroup.has(feature.getId() as string);
 
     if (!data) return [];
 
@@ -2209,6 +2309,13 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     const files = evt.dataTransfer?.files;
     if (!files || files.length === 0) return;
 
+    // Photos and files land on the marker under the pointer; map files are imported.
+    const isMapFile = IMPORT_EXTENSIONS.includes(files[0].name.toLowerCase().split('.').pop() ?? '');
+    if (!isMapFile) {
+      void this.attachDropped([...files], this.map.getEventPixel(evt));
+      return;
+    }
+
     const file = files[0];
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -2222,6 +2329,32 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       }
     };
     reader.readAsText(file);
+  }
+
+  /** The topmost marker, cluster or drawing at a pixel, looking through the drag handle that Modify puts on top. */
+  private hitAt(pixel: number[], hitTolerance = 0): FeatureLike | undefined {
+    return this.map.forEachFeatureAtPixel(
+      pixel,
+      (f) => (f.get('features')?.length && !f.get('geometries')) || f.get('parentMarkerId') || f.getId() ? f : undefined,
+      { hitTolerance }
+    );
+  }
+
+  private async attachDropped(files: File[], pixel: number[]): Promise<void> {
+    const feature = this.hitAt(pixel, 12);
+    const members = feature?.get('features') as Feature[] | undefined;
+    const hit = members ? (members.length === 1 ? members[0] : undefined) : feature;
+    const id = hit?.get('parentMarkerId') ?? hit?.getId();
+    const marker = this.militaryService.currentMarkers.find((m) => m.id === id);
+    if (!marker) {
+      this.showNotification('Drop photos and files onto a marker to attach them');
+      return;
+    }
+    const results = await Promise.allSettled(files.map(readAttachment));
+    this.militaryService.addAttachments(marker.id, results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])));
+    this.militaryService.selectMarker(marker.id);
+    const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+    this.showNotification(failed ? String(failed.reason?.message ?? 'Could not add the file') : `Attached to ${marker.name}`);
   }
 
   // ── Map Navigation Helpers ────────────────────────────────────────────────
@@ -2284,6 +2417,11 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
   getVerifIcon(ver: VerificationStatus): string {
     return VERIFICATION_CONFIG[ver]?.icon || '';
   }
+}
+
+function groupOffset(lead: Feature, from: number[]): [number, number] {
+  const to = (lead.getGeometry() as Point).getCoordinates();
+  return [to[0] - from[0], to[1] - from[1]];
 }
 
 /** Drawing reacts to the left button only; the right one opens the circular menu. */

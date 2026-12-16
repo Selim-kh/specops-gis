@@ -253,6 +253,39 @@
     padding: 0 12px;
     cursor: pointer;
   }
+  .goto-go:disabled { opacity: 0.6; cursor: default; }
+  .pop-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 8px;
+    max-height: 280px;
+    overflow-y: auto;
+
+    button {
+      display: flex;
+      flex-direction: column;
+      flex: 1 0 auto;
+      gap: 2px;
+      min-width: 0;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 5px;
+      background: none;
+      color: #e6edf3;
+      font: 12px 'Inter', sans-serif;
+      text-align: left;
+      cursor: pointer;
+
+      &:hover { background: rgba(0, 212, 255, 0.1); }
+      &:focus-visible { outline: 2px solid #00d4ff; outline-offset: -2px; }
+      b { font-weight: 600; }
+      span { color: #8b949e; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    }
+    .pop-row { display: flex; align-items: center; }
+    .pop-row button { flex: 1 1 0; }
+    .pop-row .pop-del { flex: none; color: #8b949e; }
+  }
   .goto-hint, .goto-error { margin-top: 6px; font-size: 10px; color: #6e7681; }
   .goto-error { color: #f87171; }
   font-size: 10px;
@@ -495,6 +528,7 @@
 }
 
 .marker-mini-row {
+  user-select: none;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1077,6 +1111,7 @@
 
   &.friendly { --chip: #00d4ff; }
   &.hostile { --chip: #ef4444; }
+  &.intel { --chip: #facc15; }
   &.builder { --chip: #a855f7; }
 
   &:hover {

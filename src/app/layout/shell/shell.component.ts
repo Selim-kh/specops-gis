@@ -3,7 +3,9 @@ import {
   OnInit,
   OnDestroy,
   signal,
+  untracked,
   computed,
+  effect,
   ViewChild,
   ElementRef,
 } from '@angular/core';
@@ -30,9 +32,13 @@ import { MissionPlannerComponent, PlannerTab } from '../../features/mission/miss
 import { RadialAction, RadialMenuComponent } from '../../features/map-menu/radial-menu.component';
 import { MapMenuService } from '../../core/services/map-menu.service';
 import { ElevationService } from '../../core/services/elevation.service';
+import { Place, PlaceSearchService } from '../../core/services/place-search.service';
+import { GroupPopupComponent } from '../../features/group-popup/group-popup.component';
+import { IntelWindowComponent } from '../../features/intel-window/intel-window.component';
 import { MarkerPopupComponent } from '../../features/marker-popup/marker-popup.component';
 import { ScenarioLibraryComponent } from '../../features/library/scenario-library.component';
-import { MissionState, defaultMissionState, formatDtg, phaseAt } from '../../core/models/mission.model';
+import { INTEL_REPORT } from '../../core/models/military.model';
+import { MissionState, SavedView, defaultMissionState, formatDtg, phaseAt } from '../../core/models/mission.model';
 import { ActiveEngine, ViewportState } from '../../core/models/viewport-state.model';
 import {
   TacticalMarker,
@@ -55,7 +61,7 @@ import { ElevationProfileComponent } from '../../features/terrain/elevation-prof
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterOutlet, ElevationProfileComponent, MissionPlannerComponent, ScenarioLibraryComponent, MarkerPopupComponent, RadialMenuComponent],
+  imports: [CommonModule, FormsModule, RouterOutlet, ElevationProfileComponent, MissionPlannerComponent, ScenarioLibraryComponent, MarkerPopupComponent, IntelWindowComponent, GroupPopupComponent, RadialMenuComponent],
   templateUrl: './shell.component.html',
   styleUrls: ['./shell.component.scss'],
 })
@@ -71,6 +77,9 @@ export class ShellComponent implements OnInit, OnDestroy {
   // ── Marker State ─────────────────────────────────────────────
   markers = signal<TacticalMarker[]>([]);
   selectedMarker = signal<TacticalMarker | null>(null);
+  selectedGroup = signal<ReadonlySet<string>>(new Set());
+  private allMarkers = signal<TacticalMarker[]>([]);
+  groupMarkers = computed(() => this.allMarkers().filter((m) => this.selectedGroup().has(m.id)));
   /** The activity log in Object Details; closed until clicked, and again for each newly selected marker. */
   logOpen = signal(false);
   activeTool = signal<DrawingToolType>('SELECT');
@@ -293,6 +302,9 @@ export class ShellComponent implements OnInit, OnDestroy {
   ];
   showGoTo = signal(false);
   goToText = signal('');
+  places = signal<Place[]>([]);
+  searching = signal(false);
+  showViews = signal(false);
   goToError = signal<string | null>(null);
   cursorOnMap = computed(() => this.viewportSync.cursor() !== null);
   cursorText = computed(() => {
@@ -327,8 +339,13 @@ export class ShellComponent implements OnInit, OnDestroy {
     private terrain: TerrainAnalysisService,
     private snapshots: MapSnapshotService,
     readonly mapMenu: MapMenuService,
-    private elevation: ElevationService
-  ) {}
+    private elevation: ElevationService,
+    private placeSearch: PlaceSearchService
+  ) {
+    effect(() => {
+      if (this.scenarioFile.autosaveFailed()) untracked(() => this.triggerBanner('Autosave failed: storage may be full. Save the scenario to a file.'));
+    });
+  }
 
   ngOnInit(): void {
     // Viewport
@@ -341,6 +358,10 @@ export class ShellComponent implements OnInit, OnDestroy {
     this.militaryService.filteredMarkers$
       .pipe(takeUntil(this.destroy$))
       .subscribe((markers) => this.markers.set(markers));
+
+    // Group selection (from all markers, so filtered or hidden ones stay in the group window)
+    this.militaryService.markers$.pipe(takeUntil(this.destroy$)).subscribe((m) => this.allMarkers.set(m));
+    this.militaryService.selectedGroup$.pipe(takeUntil(this.destroy$)).subscribe((g) => this.selectedGroup.set(g));
 
     // Selected marker
     this.militaryService.selectedMarker$
@@ -458,6 +479,8 @@ export class ShellComponent implements OnInit, OnDestroy {
   toggleGoTo(): void {
     this.closeMenus();
     this.goToError.set(null);
+    this.showViews.set(false);
+    this.places.set([]);
     this.showGoTo.set(!this.showGoTo());
     if (this.showGoTo()) setTimeout(() => (document.getElementById('goto-input') as HTMLInputElement | null)?.select());
   }
@@ -465,12 +488,76 @@ export class ShellComponent implements OnInit, OnDestroy {
   goToCoordinate(): void {
     const pos = parseCoordinate(this.goToText());
     if (!pos) {
-      this.goToError.set('Not a coordinate I can read. Try "35VLD2362515562" or "56.95, 24.1".');
+      void this.searchPlaces();
       return;
     }
     this.viewportSync.requestFlyTo(pos.lat, pos.lon, Math.max(Number(this.cameraZoom()) || 0, 15));
     this.showGoTo.set(false);
     this.triggerBanner(`Centred on ${formatCoordinate(pos.lat, pos.lon, this.displayOptions().coordFormat)}`);
+  }
+
+  private async searchPlaces(): Promise<void> {
+    const text = this.goToText().trim();
+    if (!text || this.searching()) return;
+    this.searching.set(true);
+    this.goToError.set(null);
+    try {
+      const found = await this.placeSearch.search(text);
+      if (this.goToText().trim() !== text) return; // the text changed meanwhile
+      this.places.set(found);
+      if (!found.length) this.goToError.set(`Nothing found for "${text}". Coordinates look like 35VLD2362515562 or 56.95, 24.1.`);
+    } catch {
+      this.goToError.set('Place search is not answering; it needs internet. Coordinates still work.');
+    } finally {
+      this.searching.set(false);
+    }
+  }
+
+  goToPlace(p: Place): void {
+    this.viewportSync.requestFlyTo(p.lat, p.lon, p.zoom);
+    this.showGoTo.set(false);
+    this.places.set([]);
+    this.triggerBanner(`Centred on ${p.name}`);
+  }
+
+  // ── Saved views ───────────────────────────────────────────────
+  toggleViews(): void {
+    this.closeMenus();
+    this.showGoTo.set(false);
+    this.showViews.set(!this.showViews());
+    if (this.showViews()) setTimeout(() => document.getElementById('view-name')?.focus());
+  }
+
+  saveView(field: HTMLInputElement): void {
+    const cam = this.viewport()?.camera;
+    if (!cam) return;
+    this.militaryService.addView({
+      id: `view-${Date.now()}`,
+      name: field.value.trim() || `View ${(this.mission().views?.length ?? 0) + 1}`,
+      engine: this.activeEngine(),
+      lat: cam.center.lat,
+      lon: cam.center.lon,
+      zoom: cam.zoom ?? 13,
+      heading: cam.heading ?? 0,
+      pitch: cam.pitch ?? 0,
+    });
+    field.value = '';
+  }
+
+  goToView(v: SavedView): void {
+    this.showViews.set(false);
+    if (v.engine === this.activeEngine()) {
+      this.viewportSync.requestFlyTo(v.lat, v.lon, v.zoom, v.heading, v.pitch);
+    } else {
+      // The other map opens at whatever camera is stored.
+      this.viewportSync.updateFrom2D({ center: { lat: v.lat, lon: v.lon }, zoom: v.zoom, heading: v.heading, pitch: v.pitch });
+      this.switchEngine(v.engine);
+    }
+    this.triggerBanner(v.name);
+  }
+
+  removeView(v: SavedView): void {
+    this.militaryService.removeView(v.id);
   }
 
   copyMarkerCoords(m: TacticalMarker): void {
@@ -505,6 +592,10 @@ export class ShellComponent implements OnInit, OnDestroy {
         const created = this.militaryService.createMarkerFromCatalog(this.militaryService.activeCatalogItem, at);
         this.militaryService.selectMarker(created.id);
         return this.triggerBanner(`Placed ${created.name}`);
+      }
+      case 'intel': {
+        this.militaryService.createMarkerFromCatalog(this.intelItem, at);
+        return;
       }
       case 'elevation': {
         const h = await this.elevation.elevationAt(r.lat, r.lon);
@@ -657,6 +748,24 @@ export class ShellComponent implements OnInit, OnDestroy {
   // ── Object Details Panel ──────────────────────────────────────
   selectMarker(id: string | null): void {
     this.militaryService.selectMarker(id);
+  }
+
+  /** Sidebar rows: Shift-click adds to the selection, as on the map. */
+  selectRow(id: string, e: MouseEvent): void {
+    if (e.shiftKey) this.militaryService.toggleInSelection(id);
+    else this.selectMarker(id);
+  }
+
+  duplicateGroup(): void {
+    const n = this.groupMarkers().length;
+    this.militaryService.duplicateMarkers(this.militaryService.selectedIds);
+    this.triggerBanner(`Duplicated ${n} markers`);
+  }
+
+  deleteGroup(): void {
+    const n = this.groupMarkers().length;
+    this.militaryService.deleteMarkers(this.militaryService.selectedIds);
+    this.triggerBanner(`Deleted ${n} markers. Ctrl+Z brings them back.`);
   }
 
   /** Opens the full Object Details section for the selected marker and scrolls to it. */
@@ -942,12 +1051,16 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   // ── Keyboard Shortcuts ─────────────────────────────────────────
   private onKeyDown = (e: KeyboardEvent): void => {
+    // While a photo is open, keys belong to its viewer, not to the marker behind it.
+    if (document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape') {
       if (this.showUnitBuilderModal()) {
         this.closeUnitBuilder();
         return;
       }
       this.closeMenus();
+      this.showGoTo.set(false);
+      this.showViews.set(false);
       this.militaryService.setTool('SELECT');
       this.militaryService.selectMarker(null);
     }
@@ -958,6 +1071,13 @@ export class ShellComponent implements OnInit, OnDestroy {
     if (e.ctrlKey && e.key === '3') {
       e.preventDefault();
       this.switchEngine('3d');
+    }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+      const view = this.mission().views?.[Number(e.key) - 1];
+      if (view) {
+        e.preventDefault();
+        this.goToView(view);
+      }
     }
     const key = e.key.toLowerCase();
     const tag = document.activeElement?.tagName?.toLowerCase();
@@ -970,9 +1090,10 @@ export class ShellComponent implements OnInit, OnDestroy {
       } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
         e.preventDefault();
         this.redo();
-      } else if (key === 'd' && this.selectedMarker()) {
+      } else if (key === 'd' && (this.selectedMarker() || this.selectedGroup().size)) {
         e.preventDefault();
-        this.duplicateSelectedMarker();
+        if (this.selectedGroup().size) this.duplicateGroup();
+        else this.duplicateSelectedMarker();
       } else if (key === 'g') {
         e.preventDefault();
         if (e.shiftKey) this.toggleGrid();
@@ -1007,10 +1128,11 @@ export class ShellComponent implements OnInit, OnDestroy {
       e.preventDefault();
       void this.exportMarkersGeoJSON();
     }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedMarker()) {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && (this.selectedMarker() || this.selectedGroup().size)) {
       const activeTag = document.activeElement?.tagName?.toLowerCase();
       if (activeTag !== 'input' && activeTag !== 'textarea' && activeTag !== 'select' && !this.showUnitBuilderModal()) {
-        this.deleteSelectedMarker();
+        if (this.selectedGroup().size) this.deleteGroup();
+        else this.deleteSelectedMarker();
       }
     }
   };
@@ -1028,6 +1150,15 @@ export class ShellComponent implements OnInit, OnDestroy {
     this.militaryService.setCatalogItem(item);
     this.militaryService.setTool('POINT');
     this.triggerBanner('Click anywhere on map to deploy: Friendly Assault Squad');
+  }
+
+  readonly intelType = INTEL_REPORT;
+  private readonly intelItem = MIL_PRESETS.find((i) => i.typeId === INTEL_REPORT)!;
+
+  quickDeployIntel(): void {
+    this.militaryService.setCatalogItem(this.intelItem);
+    this.militaryService.setTool('POINT');
+    this.triggerBanner('Click the map where the report belongs');
   }
 
   quickDeployFriendlySolo(): void {

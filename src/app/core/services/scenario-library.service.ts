@@ -81,16 +81,17 @@ export class ScenarioLibraryService {
       await this.tauri.invoke('autosave_write', { name, content, markerCount });
       return;
     }
-    this.writeAutosaveSync(name, content, markerCount);
+    if (!this.writeAutosaveSync(name, content, markerCount)) throw new Error('browser storage is full');
   }
 
-  /** Browser only: synchronous, so it can run while the page unloads. */
-  writeAutosaveSync(name: string, content: string, markerCount: number): void {
+  /** Browser only: synchronous, so it can run while the page unloads. False when storage is full. */
+  writeAutosaveSync(name: string, content: string, markerCount: number): boolean {
     const entry: AutosaveEntry = { name, savedAt: Date.now(), markerCount, content };
     try {
       localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(entry));
+      return true;
     } catch {
-      /* storage full: recovery is best effort */
+      return false;
     }
   }
 
