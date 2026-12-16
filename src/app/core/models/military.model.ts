@@ -35,6 +35,8 @@ export type DrawingToolType =
   | 'POLYGON'
   | 'TEXT_LABEL'
   | 'MEASURE'
+  | 'MEASURE_AREA'
+  | 'MEASURE_RADIUS'
   | 'LOS'
   | 'VIEWSHED';
 

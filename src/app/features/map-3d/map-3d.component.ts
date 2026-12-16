@@ -44,6 +44,7 @@ import {
   Rectangle,
 } from 'cesium';
 
+import { MapMenuService } from '../../core/services/map-menu.service';
 import { ViewportSyncService } from '../../core/services/viewport-sync.service';
 import {
   MilitaryOperationsService,
@@ -204,6 +205,7 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
   displayOptions: GlobalDisplayOptions = { ...DEFAULT_DISPLAY_OPTIONS };
 
   constructor(
+    private mapMenu: MapMenuService,
     private viewportSync: ViewportSyncService,
     private militaryService: MilitaryOperationsService,
     private iconService: TacticalIconService,
@@ -416,6 +418,26 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
           this.militaryService.selectMarker(null);
         }
       }, ScreenSpaceEventType.LEFT_CLICK);
+
+      // Right-click (not a right-drag, which zooms): the circular menu
+      this.handler.setInputAction((click: any) => {
+        if (!this.viewer || this.militaryService.currentlyPlottedUnitId) return;
+        const scene = this.viewer.scene;
+        const ray = scene.camera.getPickRay(click.position);
+        const hit = ray ? scene.globe.pick(ray, scene) ?? scene.camera.pickEllipsoid(click.position, scene.globe.ellipsoid) : undefined;
+        if (!hit) return;
+        const c = Cartographic.fromCartesian(hit);
+        const id = scene.pick(click.position)?.id?.id;
+        const marker = this.militaryService.currentMarkers.find((m) => m.id === id);
+        const rect = scene.canvas.getBoundingClientRect();
+        this.mapMenu.open({
+          x: rect.left + click.position.x,
+          y: rect.top + click.position.y,
+          lat: CesiumMath.toDegrees(c.latitude),
+          lon: CesiumMath.toDegrees(c.longitude),
+          markerId: marker?.id ?? null,
+        });
+      }, ScreenSpaceEventType.RIGHT_CLICK);
 
       // Cursor position for the status bar readout (globe surface under the pointer)
       this.handler.setInputAction((move: any) => {

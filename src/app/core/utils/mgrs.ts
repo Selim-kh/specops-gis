@@ -306,6 +306,13 @@ export function formatBearing(deg: number): string {
   return `${d.toFixed(1).padStart(5, '0')}° / ${Math.round(degreesToMils(d)).toString().padStart(4, '0')} mils`;
 }
 
+/** "850 m²", "12.4 ha", "3.25 km²". */
+export function formatArea(m2: number): string {
+  if (m2 < 10_000) return `${Math.round(m2)} m²`;
+  if (m2 < 1_000_000) return `${Number((m2 / 10_000).toFixed(1))} ha`;
+  return `${Number((m2 / 1_000_000).toFixed(2))} km²`;
+}
+
 export function formatDistance(meters: number): string {
   if (meters < 1000) return `${Math.round(meters)} m`;
   // "2 km", "2.5 km", "12.3 km": no trailing zeros.

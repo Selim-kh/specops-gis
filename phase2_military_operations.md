@@ -104,6 +104,19 @@ Selecting a marker opens a small window in the top-right corner of the map (2D a
 3D): name, faction, status, description, visibility, and Center / Duplicate /
 Delete. **More…** opens every setting under Object Details in the sidebar.
 
+### Right-click menu
+
+Right-click either map for a circular menu at that point:
+
+- **Measure**: Distance (legs with bearings), Area (with perimeter), Radius, and
+  Height (ground elevation, needs internet). Drawing starts at the clicked point,
+  on the 2D map. Measurements are not saved; **Clear** removes them.
+- **Open ground**: Copy coordinates, Center, Marker (the type picked in the
+  sidebar), Note.
+- **On a marker**: Copy, Center, Settings, Duplicate, Delete.
+
+Arrow keys move around the menu, Enter picks, Esc closes.
+
 ## 5. Coordinates, measuring and terrain
 
 - **Coordinate readout** (top right): the position under the mouse in MGRS (default),

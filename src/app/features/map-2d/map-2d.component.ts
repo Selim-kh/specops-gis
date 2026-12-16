@@ -31,8 +31,11 @@ import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 import { Style, Icon, Stroke, Fill, Text, Circle as CircleStyle } from 'ol/style';
 import Draw from 'ol/interaction/Draw';
 import Modify from 'ol/interaction/Modify';
+import type MapBrowserEvent from 'ol/MapBrowserEvent';
+import { noModifierKeys } from 'ol/events/condition';
+import { getArea } from 'ol/sphere';
 import { buildMgrsGrid, mgrsGridStyle } from './mgrs-grid';
-import { formatBearing, formatDistance, toMgrs } from '../../core/utils/mgrs';
+import { formatArea, formatBearing, formatDistance, toMgrs } from '../../core/utils/mgrs';
 
 // Core GIS and Military services
 import { ViewportSyncService } from '../../core/services/viewport-sync.service';
@@ -42,6 +45,7 @@ import {
   DEFAULT_DISPLAY_OPTIONS,
 } from '../../core/services/military-operations.service';
 import { TacticalIconService } from '../../core/services/tactical-icon.service';
+import { MapMenuService } from '../../core/services/map-menu.service';
 import { TerrainAnalysisService } from '../../core/services/terrain-analysis.service';
 import { MapSnapshot, MapSnapshotService } from '../../core/services/map-snapshot.service';
 import { BasemapDef, HILLSHADE_LIGHT_URL, HILLSHADE_URL, LayerManagerService, OverlayId, OverlayState } from '../../core/services/layer-manager.service';
@@ -820,7 +824,8 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     private cdr: ChangeDetectorRef,
     readonly terrain: TerrainAnalysisService,
     private snapshots: MapSnapshotService,
-    readonly layers: LayerManagerService
+    readonly layers: LayerManagerService,
+    private mapMenu: MapMenuService
   ) {
     // Mark the spot under the mouse on the elevation profile chart.
     effect(() => {
@@ -1186,6 +1191,24 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       this.cdr.markForCheck();
     });
 
+    // Right-click: the circular menu
+    this.map.getViewport()?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (this.militaryService.currentlyPlottedUnitId) return;
+      const pixel = this.map.getEventPixel(e);
+      let feature = this.map.forEachFeatureAtPixel(pixel, (f) => f);
+      const members = feature?.get('features') as Feature[] | undefined;
+      if (members) feature = members.length === 1 ? members[0] : undefined;
+      const id = (feature?.get('parentMarkerId') ?? feature?.getId()) as string | undefined;
+      const marker = this.militaryService.currentMarkers.find((m) => m.id === id);
+      const [lon, lat] = toLonLat(this.map.getCoordinateFromPixel(pixel));
+      this.hoveredMarker = null;
+      this.cdr.markForCheck();
+      this.mapMenu.open({ x: e.clientX, y: e.clientY, lat, lon, markerId: marker?.id ?? null });
+    });
+    this.mapMenu.clearMeasurements$.pipe(takeUntil(this.destroy$)).subscribe(() => this.measureSource.clear());
+    this.measureSource.on('change', () => this.mapMenu.hasMeasurement.set(this.measureSource.getFeatures().length > 0));
+
     // Click handler for selection, unit placement, and roadmap plotting
     this.map.on('click', (evt) => {
       // 1. If actively plotting a unit's movement roadmap, each click drops a new waypoint!
@@ -1239,6 +1262,8 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     this.renderMarkers(this.militaryService.currentMarkers);
     this.applyLayers(this.layers.basemap(), this.layers.basemapOpacity(), this.layers.overlays());
     this.applyClustering();
+    // A tool picked in 3D starts as soon as this view opens.
+    if (this.activeTool !== 'SELECT') this.setupToolInteractions(this.activeTool);
     this.unregisterSnapshot = this.snapshots.register(() => this.captureSnapshot());
   }
 
@@ -1743,25 +1768,15 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         ? [new Style({ image: new CircleStyle({ radius: 4, fill: new Fill({ color: '#00d4ff' }), stroke: new Stroke({ color: '#080c12', width: 1.5 }) }) })]
         : [];
     }
+    if (geom instanceof Polygon) return this.areaStyle(geom);
     if (!(geom instanceof LineString)) return [];
+    if (feature.get('measure') === 'radius' || (sketch && this.activeTool === 'MEASURE_RADIUS')) return this.radiusStyle(geom);
     const pts = geom.getCoordinates().map((c) => toLonLat(c) as [number, number]);
     const styles: Style[] = [
       new Style({ stroke: new Stroke({ color: 'rgba(8,12,18,0.85)', width: 5 }) }),
       new Style({ stroke: new Stroke({ color: '#00d4ff', width: 2, lineDash: [8, 4] }) }),
     ];
-    const labelText = (text: string, at: number[], offsetY = -12) =>
-      new Style({
-        geometry: new Point(at),
-        text: new Text({
-          text,
-          font: '600 11px "Roboto Mono", monospace',
-          fill: new Fill({ color: '#e6edf3' }),
-          backgroundFill: new Fill({ color: 'rgba(8,12,18,0.85)' }),
-          backgroundStroke: new Stroke({ color: 'rgba(0,212,255,0.6)', width: 1 }),
-          padding: [2, 5, 2, 5],
-          offsetY,
-        }),
-      });
+    const labelText = measureLabel;
     const coords = geom.getCoordinates();
     let total = 0;
     for (let i = 1; i < pts.length; i++) {
@@ -1774,6 +1789,32 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     if (pts.length > 2 && total > 0) {
       styles.push(labelText(`Σ ${formatDistance(total)}`, coords[coords.length - 1], 16));
     }
+    return styles;
+  }
+
+  /** Measured area: true ground area and perimeter (the map projection stretches both). */
+  private areaStyle(geom: Polygon): Style[] {
+    const ring = geom.getCoordinates()[0].map((c) => toLonLat(c) as [number, number]);
+    const styles = measureOutline(true);
+    if (ring.length > 3) {
+      styles.push(measureLabel(`${formatArea(getArea(geom))} · perimeter ${formatDistance(measuredLength(ring))}`, geom.getInteriorPoint().getCoordinates(), 0));
+    }
+    return styles;
+  }
+
+  /** Measured circle: the line runs from the centre to the edge. */
+  private radiusStyle(line: LineString): Style[] {
+    const coords = line.getCoordinates();
+    const [center, edge] = [coords[0], coords[coords.length - 1]].map((c) => toLonLat(c) as [number, number]);
+    const r = calculateDistanceMeters(center, edge);
+    const styles = measureOutline(false);
+    if (r < 0.5) return styles;
+    const circle = circular(center, r, 96).transform('EPSG:4326', 'EPSG:3857');
+    for (const s of measureOutline(true)) {
+      s.setGeometry(circle);
+      styles.push(s);
+    }
+    styles.push(measureLabel(`r ${formatDistance(r)} · ${formatArea(Math.PI * r * r)}`, coords[0], 18));
     return styles;
   }
 
@@ -1876,6 +1917,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (tool === 'LINE') {
       this.activeDrawInteraction = new Draw({
+        condition: primaryButton,
         source: this.tacticalGraphicsSource,
         type: 'LineString',
       });
@@ -1887,6 +1929,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       this.map.addInteraction(this.activeDrawInteraction);
     } else if (tool === 'FREEHAND') {
       this.activeDrawInteraction = new Draw({
+        condition: primaryButton,
         source: this.tacticalGraphicsSource,
         type: 'LineString',
         freehand: true,
@@ -1899,6 +1942,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       this.map.addInteraction(this.activeDrawInteraction);
     } else if (tool === 'CIRCLE') {
       this.activeDrawInteraction = new Draw({
+        condition: primaryButton,
         source: this.tacticalGraphicsSource,
         type: 'Circle',
       });
@@ -1911,6 +1955,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       this.map.addInteraction(this.activeDrawInteraction);
     } else if (tool === 'POLYGON') {
       this.activeDrawInteraction = new Draw({
+        condition: primaryButton,
         source: this.tacticalGraphicsSource,
         type: 'Polygon',
       });
@@ -1921,14 +1966,14 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       });
       this.map.addInteraction(this.activeDrawInteraction);
     } else if (tool === 'LOS') {
-      this.activeDrawInteraction = new Draw({ type: 'LineString', maxPoints: 2, style: (f) => this.measureStyle(f as Feature, true) });
+      this.activeDrawInteraction = new Draw({ condition: primaryButton, type: 'LineString', maxPoints: 2, style: (f) => this.measureStyle(f as Feature, true) });
       this.activeDrawInteraction.on('drawend', (evt) => {
         const pts = (evt.feature.getGeometry() as LineString).getCoordinates().map((c) => toLonLat(c) as [number, number]);
         if (pts.length === 2) void this.runLineOfSight(pts[0], pts[1]);
       });
       this.map.addInteraction(this.activeDrawInteraction);
     } else if (tool === 'VIEWSHED') {
-      this.activeDrawInteraction = new Draw({ type: 'Point' });
+      this.activeDrawInteraction = new Draw({ condition: primaryButton, type: 'Point' });
       this.activeDrawInteraction.on('drawend', (evt) => {
         const at = toLonLat((evt.feature.getGeometry() as Point).getCoordinates()) as [number, number];
         void this.runViewshed(at);
@@ -1937,6 +1982,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
     } else if (tool === 'MEASURE') {
       this.measureSource.clear();
       this.activeDrawInteraction = new Draw({
+        condition: primaryButton,
         source: this.measureSource,
         type: 'LineString',
         style: (feature) => this.measureStyle(feature as Feature, true),
@@ -1954,6 +2000,35 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         );
       });
       this.map.addInteraction(this.activeDrawInteraction);
+    } else if (tool === 'MEASURE_AREA' || tool === 'MEASURE_RADIUS') {
+      const radius = tool === 'MEASURE_RADIUS';
+      this.measureSource.clear();
+      this.activeDrawInteraction = new Draw({
+        condition: primaryButton,
+        source: this.measureSource,
+        type: radius ? 'LineString' : 'Polygon',
+        maxPoints: radius ? 2 : undefined,
+        style: (feature) => this.measureStyle(feature as Feature, true),
+      });
+      this.activeDrawInteraction.on('drawstart', () => this.measureSource.clear());
+      this.activeDrawInteraction.on('drawend', (evt) => {
+        if (radius) evt.feature.set('measure', 'radius');
+      });
+      this.map.addInteraction(this.activeDrawInteraction);
+    }
+
+    // Picked from the right-click menu: begin at the clicked point, then go back to Select.
+    const start = this.mapMenu.takeStart(tool);
+    if (!start) return;
+    const draw = this.activeDrawInteraction;
+    if (draw) {
+      draw.appendCoordinates([fromLonLat(start)]);
+      // Later than the closing double-click, which would otherwise zoom the map.
+      draw.on('drawend', () => setTimeout(() => {
+        if (this.activeDrawInteraction === draw) this.militaryService.setTool('SELECT');
+      }, 350));
+    } else if (tool === 'TEXT_LABEL') {
+      setTimeout(() => this.dropTextAnnotation(start));
     }
   }
 
@@ -2209,6 +2284,35 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
   getVerifIcon(ver: VerificationStatus): string {
     return VERIFICATION_CONFIG[ver]?.icon || '';
   }
+}
+
+/** Drawing reacts to the left button only; the right one opens the circular menu. */
+function primaryButton(evt: MapBrowserEvent): boolean {
+  return noModifierKeys(evt) && ((evt.originalEvent as PointerEvent).button ?? 0) <= 0;
+}
+
+function measureOutline(fill: boolean): Style[] {
+  return [
+    new Style({ stroke: new Stroke({ color: 'rgba(8,12,18,0.85)', width: 5 }) }),
+    new Style({ stroke: new Stroke({ color: '#00d4ff', width: 2, lineDash: [8, 4] }), fill: fill ? new Fill({ color: 'rgba(0,212,255,0.12)' }) : undefined }),
+  ];
+}
+
+function measureLabel(text: string, at: number[], offsetY = -12): Style {
+  return new Style({
+    geometry: new Point([at[0], at[1]]),
+    zIndex: 1,
+    text: new Text({
+      text,
+      font: '600 11px "Roboto Mono", monospace',
+      fill: new Fill({ color: '#e6edf3' }),
+      backgroundFill: new Fill({ color: 'rgba(8,12,18,0.85)' }),
+      backgroundStroke: new Stroke({ color: 'rgba(0,212,255,0.6)', width: 1 }),
+      padding: [2, 5, 2, 5],
+      offsetY,
+      overflow: true,
+    }),
+  });
 }
 
 function measuredLength(pts: [number, number][]): number {

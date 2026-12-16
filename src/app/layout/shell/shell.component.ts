@@ -27,6 +27,9 @@ import { FileActionResult, IMPORT_ACCEPT, ScenarioFileService } from '../../core
 import { MapSnapshotService } from '../../core/services/map-snapshot.service';
 import { buildBriefingHtml } from '../../core/utils/briefing';
 import { MissionPlannerComponent, PlannerTab } from '../../features/mission/mission-planner.component';
+import { RadialAction, RadialMenuComponent } from '../../features/map-menu/radial-menu.component';
+import { MapMenuService } from '../../core/services/map-menu.service';
+import { ElevationService } from '../../core/services/elevation.service';
 import { MarkerPopupComponent } from '../../features/marker-popup/marker-popup.component';
 import { ScenarioLibraryComponent } from '../../features/library/scenario-library.component';
 import { MissionState, defaultMissionState, formatDtg, phaseAt } from '../../core/models/mission.model';
@@ -52,7 +55,7 @@ import { ElevationProfileComponent } from '../../features/terrain/elevation-prof
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterOutlet, ElevationProfileComponent, MissionPlannerComponent, ScenarioLibraryComponent, MarkerPopupComponent],
+  imports: [CommonModule, FormsModule, RouterOutlet, ElevationProfileComponent, MissionPlannerComponent, ScenarioLibraryComponent, MarkerPopupComponent, RadialMenuComponent],
   templateUrl: './shell.component.html',
   styleUrls: ['./shell.component.scss'],
 })
@@ -254,6 +257,8 @@ export class ShellComponent implements OnInit, OnDestroy {
     { id: 'POLYGON', label: 'Polygon / Area', desc: 'Tactical sector or AOI boundary', color: '#22c55e' },
     { id: 'TEXT_LABEL', label: 'Text Label', desc: 'Click map to place annotation text', color: '#facc15' },
     { id: 'MEASURE', label: 'Measure Range', desc: 'Range and bearing (degrees / mils) per leg', color: '#9ca3af' },
+    { id: 'MEASURE_AREA', label: 'Measure Area', desc: 'Ground area and perimeter; not saved', color: '#9ca3af' },
+    { id: 'MEASURE_RADIUS', label: 'Measure Radius', desc: 'Click a centre, then the edge; not saved', color: '#9ca3af' },
     { id: 'LOS', label: 'Line of Sight', desc: 'Click observer, then target: terrain masking check', color: '#22c55e' },
     { id: 'VIEWSHED', label: 'Viewshed', desc: 'Ground visible from an observation point', color: '#22c55e' },
   ];
@@ -318,7 +323,9 @@ export class ShellComponent implements OnInit, OnDestroy {
     readonly scenarioFile: ScenarioFileService,
     private iconService: TacticalIconService,
     private terrain: TerrainAnalysisService,
-    private snapshots: MapSnapshotService
+    private snapshots: MapSnapshotService,
+    readonly mapMenu: MapMenuService,
+    private elevation: ElevationService
   ) {}
 
   ngOnInit(): void {
@@ -464,7 +471,63 @@ export class ShellComponent implements OnInit, OnDestroy {
   }
 
   copyMarkerCoords(m: TacticalMarker): void {
-    const text = this.getMarkerCoordsDisplay(m);
+    this.copyText(this.getMarkerCoordsDisplay(m));
+  }
+
+  // ── Circular right-click menu ─────────────────────────────────
+  menuMarkerName = computed(() => {
+    const id = this.mapMenu.request()?.markerId;
+    return (id && this.militaryService.currentMarkers.find((m) => m.id === id)?.name) || null;
+  });
+  menuCoordinates = computed(() => {
+    const r = this.mapMenu.request();
+    return r ? formatCoordinate(r.lat, r.lon, this.displayOptions().coordFormat) : '';
+  });
+
+  async onMenuAction(action: RadialAction): Promise<void> {
+    const r = this.mapMenu.request();
+    const where = this.menuCoordinates();
+    this.mapMenu.close();
+    if (!r) return;
+    const at: [number, number] = [r.lon, r.lat];
+    switch (action) {
+      case 'distance': return this.startToolAt('MEASURE', at);
+      case 'area': return this.startToolAt('MEASURE_AREA', at);
+      case 'radius': return this.startToolAt('MEASURE_RADIUS', at);
+      case 'note': return this.startToolAt('TEXT_LABEL', at);
+      case 'clear': return this.mapMenu.clearMeasurements$.next();
+      case 'copy': return this.copyText(where);
+      case 'center': return this.viewportSync.requestFlyTo(r.lat, r.lon);
+      case 'marker': {
+        const created = this.militaryService.createMarkerFromCatalog(this.militaryService.activeCatalogItem, at);
+        this.militaryService.selectMarker(created.id);
+        return this.triggerBanner(`Placed ${created.name}`);
+      }
+      case 'elevation': {
+        const h = await this.elevation.elevationAt(r.lat, r.lon);
+        return this.triggerBanner(h === null ? 'Could not load elevation data for this point' : `Elevation ${Math.round(h)} m at ${where}`);
+      }
+      case 'settings': return this.militaryService.selectMarker(r.markerId);
+      case 'duplicate':
+        this.militaryService.selectMarker(r.markerId);
+        return this.duplicateSelectedMarker();
+      case 'delete':
+        this.militaryService.selectMarker(r.markerId);
+        return this.deleteSelectedMarker();
+    }
+  }
+
+  /** Drawing happens on the 2D map, so a tool picked in 3D switches over first. */
+  private startToolAt(tool: DrawingToolType, at: [number, number]): void {
+    this.mapMenu.startAt(tool, at);
+    this.militaryService.setTool(tool);
+    if (this.activeEngine() !== '2d') this.switchEngine('2d');
+    if (tool === 'MEASURE') this.triggerBanner('Click to add points, double-click to finish');
+    if (tool === 'MEASURE_AREA') this.triggerBanner('Click the corners, double-click to finish');
+    if (tool === 'MEASURE_RADIUS') this.triggerBanner('Click the edge of the circle');
+  }
+
+  private copyText(text: string): void {
     void navigator.clipboard?.writeText(text).then(
       () => this.triggerBanner(`Copied ${text}`),
       () => this.triggerBanner('Could not copy to the clipboard')

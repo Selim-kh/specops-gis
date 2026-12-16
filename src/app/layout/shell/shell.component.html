@@ -1076,6 +1076,17 @@
         />
       }
       <app-elevation-profile />
+      @if (mapMenu.request(); as r) {
+        <app-radial-menu
+          [x]="r.x"
+          [y]="r.y"
+          [coordinates]="menuCoordinates()"
+          [markerName]="menuMarkerName()"
+          [canClear]="activeEngine() === '2d' && mapMenu.hasMeasurement()"
+          (action)="onMenuAction($event)"
+          (closed)="mapMenu.close()"
+        />
+      }
     </main>
 
   </div><!-- /workspace -->

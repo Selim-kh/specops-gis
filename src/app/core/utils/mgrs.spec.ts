@@ -1,4 +1,5 @@
 import {
+  formatArea,
   bandLetter,
   degreesToMils,
   formatBearing,
@@ -111,5 +112,13 @@ describe('bearing and distance text', () => {
     expect(formatDistance(1500)).toBe('1.5 km');
     expect(formatDistance(2345)).toBe('2.35 km');
     expect(formatDistance(12345)).toBe('12.3 km');
+  });
+});
+
+describe('formatArea', () => {
+  it('picks m², hectares or km²', () => {
+    expect(formatArea(850.4)).toBe('850 m²');
+    expect(formatArea(124_000)).toBe('12.4 ha');
+    expect(formatArea(3_250_000)).toBe('3.25 km²');
   });
 });
