@@ -874,6 +874,32 @@
 }
 
 /* Timeline */
+.log-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid rgba(48, 54, 61, 0.9);
+  border-radius: 5px;
+  background: rgba(22, 27, 34, 0.85);
+  color: #c9d1d9;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+
+  &:hover { border-color: rgba(0, 212, 255, 0.4); }
+  &:focus-visible { outline: 2px solid #00d4ff; outline-offset: 1px; }
+  .log-count { margin-left: auto; color: #8b949e; }
+  svg { transition: transform 120ms; &.open { transform: rotate(180deg); } }
+}
+
+.log-scroll {
+  max-height: 220px;
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
 .timeline-list {
   display: flex;
   flex-direction: column;

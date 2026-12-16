@@ -1012,8 +1012,13 @@
                 <!-- Timeline -->
                 @if (m.timeline && m.timeline.length > 0) {
                   <div class="detail-field">
-                    <label class="detail-label">Activity Timeline</label>
-                    <div class="timeline-list">
+                    <button class="log-toggle" (click)="logOpen.set(!logOpen())" [attr.aria-expanded]="logOpen()" aria-controls="detail-log-list" id="detail-log-toggle">
+                      <span>Activity log</span>
+                      <span class="log-count">{{ m.timeline.length }}</span>
+                      <svg [class.open]="logOpen()" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                    @if (logOpen()) {
+                    <div class="log-scroll" id="detail-log-list"><div class="timeline-list">
                       @for (entry of m.timeline; track entry.id) {
                         <div class="timeline-entry">
                           <div class="tl-dot"></div>
@@ -1025,7 +1030,8 @@
                           </div>
                         </div>
                       }
-                    </div>
+                    </div></div>
+                    }
                   </div>
                 }
 

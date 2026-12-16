@@ -71,6 +71,8 @@ export class ShellComponent implements OnInit, OnDestroy {
   // ── Marker State ─────────────────────────────────────────────
   markers = signal<TacticalMarker[]>([]);
   selectedMarker = signal<TacticalMarker | null>(null);
+  /** The activity log in Object Details; closed until clicked, and again for each newly selected marker. */
+  logOpen = signal(false);
   activeTool = signal<DrawingToolType>('SELECT');
   activeCatalogItem = signal<CatalogItem>(TACTICAL_CATALOG.UNITS_PERSONNEL.items[0]);
 
@@ -344,6 +346,7 @@ export class ShellComponent implements OnInit, OnDestroy {
     this.militaryService.selectedMarker$
       .pipe(takeUntil(this.destroy$))
       .subscribe((marker) => {
+        if (marker?.id !== this.selectedMarker()?.id) this.logOpen.set(false);
         this.selectedMarker.set(marker);
         if (marker) {
           this.editingName.set(marker.name);
