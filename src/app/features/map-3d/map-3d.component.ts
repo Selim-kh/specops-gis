@@ -102,17 +102,6 @@ import {
         </button>
       </div>
 
-      <!-- Live Selection Badge -->
-      @if (selectedMarker) {
-        <div class="selected-3d-card animate-slide-in">
-          <div class="card-tag">{{ selectedMarker.typeName }}</div>
-          <div class="card-title">{{ selectedMarker.name }}</div>
-          <div class="card-meta">
-            <span>Alt: {{ selectedMarker.display.height3D || 0 }}m</span>
-            <span>Status: {{ selectedMarker.verification }}</span>
-          </div>
-        </div>
-      }
     </div>
   `,
   styles: [
@@ -190,42 +179,6 @@ import {
           background: rgba(0, 212, 255, 0.15);
         }
       }
-
-      .selected-3d-card {
-        position: absolute;
-        bottom: 24px;
-        left: 20px;
-        background: rgba(13, 17, 23, 0.95);
-        border: 1px solid rgba(0, 212, 255, 0.4);
-        border-radius: 8px;
-        padding: 10px 14px;
-        min-width: 180px;
-        z-index: 100;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7), 0 0 15px rgba(0, 212, 255, 0.2);
-        backdrop-filter: blur(12px);
-      }
-
-      .card-tag {
-        font-size: 9px;
-        font-weight: 700;
-        color: #8b949e;
-        text-transform: uppercase;
-        margin-bottom: 3px;
-      }
-
-      .card-title {
-        font-size: 13px;
-        font-weight: 700;
-        color: #f0f6fc;
-        margin-bottom: 4px;
-      }
-
-      .card-meta {
-        font-size: 10px;
-        color: #00d4ff;
-        display: flex;
-        gap: 12px;
-      }
     `,
   ],
 })
@@ -248,7 +201,6 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
   private trailPositions = new Map<string, Cartesian3[]>();
   private simProgress = 0;
   selectedMarkerId: string | null = null;
-  selectedMarker: TacticalMarker | null = null;
   displayOptions: GlobalDisplayOptions = { ...DEFAULT_DISPLAY_OPTIONS };
 
   constructor(
@@ -338,7 +290,6 @@ export class Map3dComponent implements OnInit, AfterViewInit, OnDestroy {
       .pipe(takeUntil(this.destroy$))
       .subscribe((marker) => {
         const changed = (marker?.id || null) !== this.selectedMarkerId;
-        this.selectedMarker = marker;
         this.selectedMarkerId = marker?.id || null;
         // Selection changes icon highlight and line widths, so redraw.
         if (changed) this.renderMarkers3D(this.lastMarkers);

@@ -999,6 +999,30 @@
   border-left: 1px solid rgba(48, 54, 61, 0.7);
 }
 
+.history-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-right: 12px;
+  border-right: 1px solid rgba(48, 54, 61, 0.7);
+}
+
+.history-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid rgba(48, 54, 61, 0.9);
+  background: rgba(22, 27, 34, 0.85);
+  color: #c9d1d9;
+  cursor: pointer;
+
+  &:hover:not(:disabled) { color: #00d4ff; border-color: rgba(0, 212, 255, 0.4); }
+  &:focus-visible { outline: 2px solid #00d4ff; outline-offset: 1px; }
+  &:disabled { opacity: 0.35; cursor: default; }
+}
+
 .subbar-tag {
   font-size: 9px;
   font-weight: 800;
@@ -1713,6 +1737,16 @@
 
 // Narrow windows: the squad buttons drop their labels (tooltips keep them)
 // so the mission clock stays on screen.
+// Keep the simulation controls on screen: captions go first, then button labels
+// (sooner when the H-hour clock takes up room too).
+@media (max-width: 1800px) {
+  .tactical-subbar .subbar-tag { display: none; }
+}
+
+@media (max-width: 1640px) {
+  .tactical-subbar.crowded .chip-label { display: none; }
+}
+
 @media (max-width: 1360px) {
   .squad-quick-actions .subbar-tag,
   .sim-controls .subbar-tag { display: none; }

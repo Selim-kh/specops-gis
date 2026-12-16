@@ -27,6 +27,7 @@ import { FileActionResult, IMPORT_ACCEPT, ScenarioFileService } from '../../core
 import { MapSnapshotService } from '../../core/services/map-snapshot.service';
 import { buildBriefingHtml } from '../../core/utils/briefing';
 import { MissionPlannerComponent, PlannerTab } from '../../features/mission/mission-planner.component';
+import { MarkerPopupComponent } from '../../features/marker-popup/marker-popup.component';
 import { ScenarioLibraryComponent } from '../../features/library/scenario-library.component';
 import { MissionState, defaultMissionState, formatDtg, phaseAt } from '../../core/models/mission.model';
 import { ActiveEngine, ViewportState } from '../../core/models/viewport-state.model';
@@ -51,7 +52,7 @@ import { ElevationProfileComponent } from '../../features/terrain/elevation-prof
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterOutlet, ElevationProfileComponent, MissionPlannerComponent, ScenarioLibraryComponent],
+  imports: [CommonModule, FormsModule, RouterOutlet, ElevationProfileComponent, MissionPlannerComponent, ScenarioLibraryComponent, MarkerPopupComponent],
   templateUrl: './shell.component.html',
   styleUrls: ['./shell.component.scss'],
 })
@@ -590,6 +591,12 @@ export class ShellComponent implements OnInit, OnDestroy {
   // ── Object Details Panel ──────────────────────────────────────
   selectMarker(id: string | null): void {
     this.militaryService.selectMarker(id);
+  }
+
+  /** Opens the full Object Details section for the selected marker and scrolls to it. */
+  showMarkerDetails(): void {
+    this.setSectionOpen(9, true);
+    setTimeout(() => document.getElementById('section-object-details')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
 
   saveSelectedMarkerEdits(): void {

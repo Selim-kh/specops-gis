@@ -168,7 +168,15 @@
   </header>
 
   <!-- ══ TACTICAL SQUAD DEPLOYMENT & ROADMAP SIMULATION DOCK ═════ -->
-  <div class="tactical-subbar">
+  <div class="tactical-subbar" [class.crowded]="missionDtg()">
+    <div class="history-actions">
+      <button class="history-btn" (click)="undo()" [disabled]="!history().canUndo" [title]="(history().undoLabel ? 'Undo: ' + history().undoLabel : 'Nothing to undo') + ' (Ctrl+Z)'" aria-label="Undo" id="undo-btn">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+      </button>
+      <button class="history-btn" (click)="redo()" [disabled]="!history().canRedo" [title]="(history().redoLabel ? 'Redo: ' + history().redoLabel : 'Nothing to redo') + ' (Ctrl+Y)'" aria-label="Redo" id="redo-btn">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+      </button>
+    </div>
     <div class="squad-quick-actions">
       <span class="subbar-tag">SQUADS & INFANTRY:</span>
       <button class="tactical-chip friendly" (click)="quickDeployFriendlySquad()" title="Click map to deploy Friendly Assault Squad (8 Pax)">
@@ -1057,6 +1065,16 @@
     <!-- ═══ MAP VIEWPORT (router outlet) ════════════════════════ -->
     <main class="map-main">
       <router-outlet />
+      @if (selectedMarker(); as m) {
+        <app-marker-popup
+          [marker]="m"
+          (closed)="selectMarker(null)"
+          (center)="centerOnMarker(m)"
+          (duplicate)="duplicateSelectedMarker()"
+          (details)="showMarkerDetails()"
+          (remove)="deleteSelectedMarker()"
+        />
+      }
       <app-elevation-profile />
     </main>
 

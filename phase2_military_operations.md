@@ -98,6 +98,12 @@ views:
   *Generate XYZ tiles* tool. They are served locally, work without internet, and
   are remembered between sessions. Vector MBTiles are not supported.
 
+### Settings window
+
+Selecting a marker opens a small window in the top-right corner of the map (2D and
+3D): name, faction, status, description, visibility, and Center / Duplicate /
+Delete. **More…** opens every setting under Object Details in the sidebar.
+
 ## 5. Coordinates, measuring and terrain
 
 - **Coordinate readout** (top right): the position under the mouse in MGRS (default),
@@ -134,7 +140,7 @@ views:
   Create one from the current plan or blank, switch with the COA box in the subbar
   or the Scenario menu, rename and compare them (markers, forces, routes, longest
   route) in **Scenario → Courses of Action**. All COAs are saved in the file.
-- **Undo / redo** (Ctrl+Z, Ctrl+Y): every change to markers, phases and COAs, up
+- **Undo / redo** (arrow buttons at the left of the toolbar, Ctrl+Z, Ctrl+Y): every change to markers, phases and COAs, up
   to 200 steps. The Edit menu names the step; quick repeats like slider drags
   count as one.
 

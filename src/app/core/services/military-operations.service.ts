@@ -745,7 +745,7 @@ export class MilitaryOperationsService {
   public markers$: Observable<TacticalMarker[]> = this.markersSubject.asObservable();
 
   // ── Selected Marker ─────────────────────────────────────────────────────
-  private selectedMarkerIdSubject = new BehaviorSubject<string | null>('marker-unit-1');
+  private selectedMarkerIdSubject = new BehaviorSubject<string | null>(null);
   public selectedMarkerId$: Observable<string | null> = this.selectedMarkerIdSubject.asObservable();
 
   public selectedMarker$: Observable<TacticalMarker | null> = combineLatest([
