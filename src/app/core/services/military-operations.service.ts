@@ -1,5 +1,6 @@
 import type { MarkerAttachment } from '../models/military.model';
 import { SavedView, readViews } from '../models/mission.model';
+import { fixOldCircle } from '../utils/circles';
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, combineLatest, map, Observable } from 'rxjs';
 import {
@@ -174,7 +175,7 @@ export function featureToMarker(f: any, existingIds: Set<string>, scenarioId: st
   if (existingIds.has(id)) id = newMarkerId();
   existingIds.add(id);
 
-  return withRecalculatedPlan({
+  return withRecalculatedPlan(fixOldCircle({
     id,
     name: typeof name === 'string' && name ? name : 'Imported Annotation',
     category: category in TACTICAL_CATALOG ? category : 'OBJECTIVES_AREAS',
@@ -202,7 +203,7 @@ export function featureToMarker(f: any, existingIds: Set<string>, scenarioId: st
     ...(echelon ? { echelon } : {}),
     ...(movementPlan?.waypoints ? { movementPlan } : {}),
     ...(unitComposition ? { unitComposition } : {}),
-  });
+  }));
 }
 
 @Injectable({

@@ -26,7 +26,7 @@ import type Geometry from 'ol/geom/Geometry';
 import Point from 'ol/geom/Point';
 import LineString from 'ol/geom/LineString';
 import Polygon, { circular } from 'ol/geom/Polygon';
-import CircleGeom from 'ol/geom/Circle';
+import type CircleGeom from 'ol/geom/Circle';
 import MultiPolygon from 'ol/geom/MultiPolygon';
 import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 import { Style, Icon, Stroke, Fill, Text, Circle as CircleStyle } from 'ol/style';
@@ -36,7 +36,7 @@ import DragBox from 'ol/interaction/DragBox';
 import { defaults as defaultInteractions } from 'ol/interaction/defaults';
 import type MapBrowserEvent from 'ol/MapBrowserEvent';
 import { noModifierKeys, shiftKeyOnly } from 'ol/events/condition';
-import { getArea } from 'ol/sphere';
+import { getArea, getDistance } from 'ol/sphere';
 import { buildMgrsGrid, mgrsGridStyle } from './mgrs-grid';
 import { formatArea, formatBearing, formatDistance, toMgrs } from '../../core/utils/mgrs';
 
@@ -1532,9 +1532,9 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
         olFeature.set('markerData', m);
         this.tacticalGraphicsSource.addFeature(olFeature);
       } else if (m.geometry.type === 'Circle') {
-        const center = fromLonLat(m.geometry.coordinates);
-        const radiusMeters = m.geometry.radiusMeters || 500;
-        const olGeom = new CircleGeom(center, radiusMeters);
+        // A ring of true metres; the map projection stretches distances away from the equator.
+        const olGeom = circular(m.geometry.coordinates, m.geometry.radiusMeters || 500, 96);
+        olGeom.transform('EPSG:4326', 'EPSG:3857');
         const olFeature = new Feature({ geometry: olGeom });
         olFeature.setId(m.id);
         olFeature.set('markerData', m);
@@ -2049,7 +2049,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       this.activeDrawInteraction.on('drawend', (evt) => {
         const geom = evt.feature.getGeometry() as CircleGeom;
         const center = toLonLat(geom.getCenter()) as [number, number];
-        const radiusMeters = geom.getRadius();
+        const radiusMeters = Math.round(getDistance(center, toLonLat(geom.getLastCoordinate())));
         this.addDrawnCircle(center, radiusMeters);
       });
       this.map.addInteraction(this.activeDrawInteraction);
@@ -2257,7 +2257,7 @@ export class Map2dComponent implements OnInit, AfterViewInit, OnDestroy {
       timeline: [],
       attachments: [],
       display: { iconSize: 'md', showLabel: true, opacity: 1, height3D: 0, remainVisibleZoomOut3D: true },
-      properties: { radiusMeters },
+      properties: {},
     };
 
     this.militaryService.addMarker(newMarker);

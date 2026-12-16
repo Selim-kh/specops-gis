@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.0"
+version = "0.1.1"
 description = "SPECOPS GIS desktop shell: file IO, scenario library, offline map tiles"
 authors = ["you"]
 license = ""
